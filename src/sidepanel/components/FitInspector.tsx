@@ -1,8 +1,14 @@
-import { AlertTriangle, Flame, Sliders, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { AlertTriangle, Crop, Flame, Info, RotateCcw, Sliders, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { resolveOutfitLayering } from '@/engine/layeringEngine';
 import type { ZoneFitStatus } from '@/fit/fitEngine';
-import type { NumericMeasurementKey, OutfitSlotName } from '@/types/domain';
+import { getBlob } from '@/storage/db';
+import type {
+  GarmentItem,
+  NormalizedRect,
+  NumericMeasurementKey,
+  OutfitSlotName,
+} from '@/types/domain';
 import { useStudioStore } from '../store/studioStore';
 
 const STATUS_BADGE: Record<ZoneFitStatus, string> = {
@@ -28,6 +34,179 @@ const OVERRIDE_SLIDERS: Array<{ key: NumericMeasurementKey; label: string }> = [
   { key: 'inseamCm', label: 'Inseam' },
 ];
 
+const DEFAULT_SWATCH_RECT: NormalizedRect = { x: 0.34, y: 0.34, w: 0.32, h: 0.32 };
+const DEFAULT_DECAL_RECT: NormalizedRect = { x: 0.3, y: 0.22, w: 0.4, h: 0.3 };
+
+function clampNormalizedRect(rect: NormalizedRect): NormalizedRect {
+  const w = Math.min(1, Math.max(0.08, Math.round(rect.w * 100) / 100));
+  const h = Math.min(1, Math.max(0.08, Math.round(rect.h * 100) / 100));
+  const x = Math.min(1 - w, Math.max(0, Math.round(rect.x * 100) / 100));
+  const y = Math.min(1 - h, Math.max(0, Math.round(rect.y * 100) / 100));
+  return { x, y, w, h };
+}
+
+function SwatchCropEditor({
+  item,
+  onUpdateTexture,
+}: {
+  item: GarmentItem;
+  onUpdateTexture: (garmentId: string, patch: Partial<GarmentItem['texture']>) => Promise<void>;
+}) {
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [cropTarget, setCropTarget] = useState<'swatch' | 'decal'>('swatch');
+
+  const sourceBlobKey =
+    cropTarget === 'decal'
+      ? (item.texture.decalBlobKey ?? item.texture.frontImageBlobKey ?? item.texture.swatchBlobKey ?? item.thumbnailBlobKey)
+      : (item.texture.swatchBlobKey ?? item.texture.frontImageBlobKey ?? item.thumbnailBlobKey);
+
+  useEffect(() => {
+    if (!sourceBlobKey) {
+      setPreviewUrl(null);
+      return;
+    }
+    let cancelled = false;
+    let createdUrl: string | null = null;
+    getBlob(sourceBlobKey)
+      .then((rec) => {
+        if (cancelled || !rec) return;
+        createdUrl = URL.createObjectURL(rec.blob);
+        setPreviewUrl(createdUrl);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [sourceBlobKey]);
+
+  useEffect(() => {
+    if (item.texture.patternType !== 'graphic' && cropTarget === 'decal') {
+      setCropTarget('swatch');
+    }
+  }, [item.texture.patternType, cropTarget]);
+
+  if (!sourceBlobKey) return null;
+
+  const activeRect =
+    cropTarget === 'decal'
+      ? (item.texture.decalCropRect ?? DEFAULT_DECAL_RECT)
+      : (item.texture.cropRect ?? DEFAULT_SWATCH_RECT);
+
+  const commitRect = (next: NormalizedRect) => {
+    const clamped = clampNormalizedRect(next);
+    if (cropTarget === 'decal') {
+      void onUpdateTexture(item.id, {
+        decalCropRect: clamped,
+        decalBlobKey: sourceBlobKey,
+      });
+    } else {
+      void onUpdateTexture(item.id, { cropRect: clamped });
+    }
+  };
+
+  const resetRect = () => {
+    if (cropTarget === 'decal') {
+      void onUpdateTexture(item.id, { decalCropRect: undefined });
+    } else {
+      void onUpdateTexture(item.id, { cropRect: undefined });
+    }
+  };
+
+  return (
+    <div
+      data-testid="manual-swatch-crop-editor"
+      className="space-y-2 border-t border-zinc-800 pt-2.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-300">
+          <Crop className="h-3 w-3 text-sky-400" />
+          Manual {cropTarget === 'decal' ? 'Chest Decal' : 'Swatch'} Crop
+        </span>
+        <div className="flex items-center gap-1">
+          {item.texture.patternType === 'graphic' && (
+            <button
+              type="button"
+              onClick={() => setCropTarget((t) => (t === 'swatch' ? 'decal' : 'swatch'))}
+              className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800"
+            >
+              Edit {cropTarget === 'swatch' ? 'Decal' : 'Swatch'}
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="reset-crop-btn"
+            onClick={resetRect}
+            className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+          >
+            Reset
+          </button>
+        </div>
+      </div>
+
+      {previewUrl && (
+        <div className="relative mx-auto w-full max-w-[180px] overflow-hidden rounded-md border border-zinc-700 bg-zinc-950">
+          <img
+            src={previewUrl}
+            alt="Source garment preview"
+            className="block w-full select-none object-contain"
+          />
+          <div
+            data-testid="crop-overlay-rect"
+            className={`pointer-events-none absolute border-2 ${
+              cropTarget === 'decal'
+                ? 'border-amber-400 bg-amber-400/15'
+                : 'border-sky-400 bg-sky-400/15'
+            }`}
+            style={{
+              left: `${activeRect.x * 100}%`,
+              top: `${activeRect.y * 100}%`,
+              width: `${activeRect.w * 100}%`,
+              height: `${activeRect.h * 100}%`,
+            }}
+          />
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-2">
+        {(
+          [
+            { field: 'x', label: 'X', max: Math.max(0, 1 - activeRect.w) },
+            { field: 'y', label: 'Y', max: Math.max(0, 1 - activeRect.h) },
+            { field: 'w', label: 'Width', max: 1 },
+            { field: 'h', label: 'Height', max: 1 },
+          ] as const
+        ).map(({ field, label, max }) => (
+          <label key={field} className="block">
+            <div className="flex justify-between text-[10px] text-zinc-400">
+              <span>{label}</span>
+              <span className="font-mono text-zinc-300">{Math.round(activeRect[field] * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              data-testid={`crop-slider-${field}`}
+              min={field === 'w' || field === 'h' ? 0.08 : 0}
+              max={max}
+              step={0.02}
+              value={activeRect[field]}
+              onChange={(e) =>
+                commitRect({
+                  ...activeRect,
+                  [field]: Number(e.target.value),
+                })
+              }
+              className="w-full accent-sky-400"
+            />
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function FitInspector() {
   const activeProfile = useStudioStore((s) => s.activeProfile);
   const garments = useStudioStore((s) => s.garments);
@@ -39,6 +218,7 @@ export function FitInspector() {
   const unequipSlot = useStudioStore((s) => s.unequipSlot);
   const updateSettings = useStudioStore((s) => s.updateSettings);
   const updateGarmentOverride = useStudioStore((s) => s.updateGarmentOverride);
+  const resetGarmentOverrides = useStudioStore((s) => s.resetGarmentOverrides);
   const updateGarmentTexture = useStudioStore((s) => s.updateGarmentTexture);
 
   const [showOverrides, setShowOverrides] = useState(false);
@@ -66,6 +246,9 @@ export function FitInspector() {
 
   const { item, slot, slotState, fit } = activeResolved;
   const conf = CONFIDENCE_LABEL[fit.confidence] ?? CONFIDENCE_LABEL.fit_intent_default!;
+  const hasNonZeroOverride = Object.values(item.overrideDeltasCm ?? {}).some(
+    (delta) => typeof delta === 'number' && Math.abs(delta) > 0,
+  );
 
   return (
     <div className="space-y-3 p-3 text-xs">
@@ -77,6 +260,7 @@ export function FitInspector() {
             <button
               key={entry.slot}
               type="button"
+              data-testid={`slot-pill-${entry.slot}`}
               onClick={() => setSelectedSlot(entry.slot as OutfitSlotName)}
               className={`rounded-full border px-2.5 py-0.5 text-[11px] capitalize transition ${
                 isActive
@@ -133,6 +317,21 @@ export function FitInspector() {
             <div key={i} className="flex items-start gap-1.5">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span>{msg}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Extraction & normalization notes */}
+      {item.notes && item.notes.length > 0 && (
+        <div
+          data-testid="garment-notes-list"
+          className="space-y-1 rounded-md border border-zinc-800 bg-zinc-900/50 p-2 text-[11px] text-zinc-300"
+        >
+          {item.notes.map((note, idx) => (
+            <div key={idx} className="flex items-start gap-1.5">
+              <Info className="mt-0.5 h-3 w-3 shrink-0 text-sky-400" />
+              <span>{note}</span>
             </div>
           ))}
         </div>
@@ -221,16 +420,31 @@ export function FitInspector() {
         ))}
       </div>
 
-      {/* Expandable manual cm overrides & texture mode switcher */}
+      {/* Expandable manual cm overrides, texture mode switcher & manual swatch crop editor */}
       <div className="border-t border-zinc-800 pt-2">
-        <button
-          type="button"
-          onClick={() => setShowOverrides((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-300 hover:text-zinc-100"
-        >
-          <Sliders className="h-3.5 w-3.5" />
-          {showOverrides ? 'Hide' : 'Manual Fit & Texture Overrides'}
-        </button>
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            data-testid="toggle-overrides-btn"
+            onClick={() => setShowOverrides((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-300 hover:text-zinc-100"
+          >
+            <Sliders className="h-3.5 w-3.5" />
+            {showOverrides ? 'Hide' : 'Manual Fit & Texture Overrides'}
+          </button>
+
+          {hasNonZeroOverride && (
+            <button
+              type="button"
+              data-testid="reset-overrides-btn"
+              onClick={() => resetGarmentOverrides(item.id)}
+              className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              Reset overrides
+            </button>
+          )}
+        </div>
 
         {showOverrides && (
           <div className="mt-2 space-y-2.5 rounded-md border border-zinc-800 bg-zinc-900/60 p-2.5">
@@ -273,6 +487,8 @@ export function FitInspector() {
                 </label>
               );
             })}
+
+            <SwatchCropEditor item={item} onUpdateTexture={updateGarmentTexture} />
           </div>
         )}
       </div>
