@@ -261,7 +261,9 @@ async function handleSnapSizeGuide(
     });
 
     const [screenshotDataUrl, frameResults] = await Promise.all([
-      chrome.tabs.captureVisibleTab(windowId, { format: 'png' }),
+      tab.active
+        ? chrome.tabs.captureVisibleTab(windowId, { format: 'png' }).catch(() => null)
+        : Promise.resolve(null),
       chrome.scripting
         .executeScript({
           target: { tabId, allFrames: true },
@@ -277,12 +279,18 @@ async function handleSnapSizeGuide(
           Boolean(m && (m.tableText.length > 0 || m.modalText.length > 0)),
       );
 
-    const pngBase64 = await dataUrlToPngBase64(screenshotDataUrl, 1600);
+    if (!screenshotDataUrl && modals.length === 0) {
+      throw new Error('Could not capture visible tab screenshot or detect an open Size Guide modal.');
+    }
+
+    const images = screenshotDataUrl
+      ? [{ mimeType: 'image/png' as const, base64: await dataUrlToPngBase64(screenshotDataUrl, 1600) }]
+      : [];
     const prompt = buildSizeGuidePrompt(garment.title, modals);
     const rawSizes = await runSizeGuideExtraction(
       { provider: settings.provider, model, apiKey },
       prompt,
-      [{ mimeType: 'image/png', base64: pngBase64 }],
+      images,
     );
 
     const { sizes, notes } = normalizeExtractedSizes(rawSizes, garment.category);
