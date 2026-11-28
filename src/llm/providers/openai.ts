@@ -1,4 +1,4 @@
-import type { ProviderCallArgs } from './gemini';
+import { DEFAULT_LLM_TIMEOUT_MS, type ProviderCallArgs } from './gemini';
 
 /**
  * OpenAI Chat Completions REST adapter enforcing native `json_schema` strict mode.
@@ -17,29 +17,44 @@ export async function callOpenAiStructured(args: ProviderCallArgs): Promise<unkn
     })),
   ];
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${args.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: args.model,
-      temperature: 0.1,
-      response_format: {
-        type: 'json_schema',
-        json_schema: {
-          name: args.schemaName,
-          strict: true,
-          schema: args.jsonSchema,
-        },
+  const controller = new AbortController();
+  const timeoutMs = args.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${args.apiKey}`,
       },
-      messages: [
-        { role: 'system', content: args.systemPrompt },
-        { role: 'user', content: userContent },
-      ],
-    }),
-  });
+      body: JSON.stringify({
+        model: args.model,
+        temperature: 0.1,
+        response_format: {
+          type: 'json_schema',
+          json_schema: {
+            name: args.schemaName,
+            strict: true,
+            schema: args.jsonSchema,
+          },
+        },
+        messages: [
+          { role: 'system', content: args.systemPrompt },
+          { role: 'user', content: userContent },
+        ],
+      }),
+    });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error(`OpenAI API request timed out after ${timeoutMs}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');

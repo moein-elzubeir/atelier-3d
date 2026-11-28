@@ -95,6 +95,7 @@ export const GarmentExtractionSchema = z.object({
   bestBackImageIndex: z.number().int().min(0).max(11).nullable().optional(),
   bestSwatchImageIndex: z.number().int().min(0).max(11).nullable().optional(),
   swatchCropHint: RectSchema,
+  graphicDecalCropHint: RectSchema,
   measurementSource: z.enum(['exact_garment', 'body_chart_estimated', 'fit_intent_default']),
   detectedUnit: z.enum(['cm', 'in']),
   widthMeasurementMode: z.enum(['full_circumference', 'flat_lay_half']),
@@ -116,6 +117,22 @@ export type RawSizeGuideExtraction = z.infer<typeof SizeGuideExtractionSchema>;
 const NUM_OR_NULL = { type: ['number', 'null'] };
 const STR_OR_NULL = { type: ['string', 'null'] };
 const INT_OR_NULL = { type: ['integer', 'null'] };
+
+const RECT_OBJECT_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['x', 'y', 'w', 'h'],
+  properties: {
+    x: { type: 'number' },
+    y: { type: 'number' },
+    w: { type: 'number' },
+    h: { type: 'number' },
+  },
+};
+
+const RECT_OR_NULL_JSON_SCHEMA = {
+  anyOf: [RECT_OBJECT_JSON_SCHEMA, { type: 'null' }],
+};
 
 const SIZE_ROW_JSON_SCHEMA = {
   type: 'object',
@@ -188,6 +205,7 @@ export const GARMENT_EXTRACTION_JSON_SCHEMA = {
     'bestBackImageIndex',
     'bestSwatchImageIndex',
     'swatchCropHint',
+    'graphicDecalCropHint',
     'measurementSource',
     'detectedUnit',
     'widthMeasurementMode',
@@ -215,12 +233,16 @@ export const GARMENT_EXTRACTION_JSON_SCHEMA = {
       enum: ['compression', 'skinny', 'slim', 'regular', 'relaxed', 'oversized', 'boxy'],
     },
     neckline: {
-      type: ['string', 'null'],
-      enum: ['crew', 'vneck', 'collar', 'turtleneck', 'scoop', 'strapless', null],
+      anyOf: [
+        { type: 'string', enum: ['crew', 'vneck', 'collar', 'turtleneck', 'scoop', 'strapless'] },
+        { type: 'null' },
+      ],
     },
     sleeveStyle: {
-      type: ['string', 'null'],
-      enum: ['sleeveless', 'short', 'three_quarter', 'long', null],
+      anyOf: [
+        { type: 'string', enum: ['sleeveless', 'short', 'three_quarter', 'long'] },
+        { type: 'null' },
+      ],
     },
     fabric: {
       type: 'string',
@@ -236,17 +258,8 @@ export const GARMENT_EXTRACTION_JSON_SCHEMA = {
     bestFlatLayImageIndex: INT_OR_NULL,
     bestBackImageIndex: INT_OR_NULL,
     bestSwatchImageIndex: INT_OR_NULL,
-    swatchCropHint: {
-      type: ['object', 'null'],
-      additionalProperties: false,
-      required: ['x', 'y', 'w', 'h'],
-      properties: {
-        x: { type: 'number' },
-        y: { type: 'number' },
-        w: { type: 'number' },
-        h: { type: 'number' },
-      },
-    },
+    swatchCropHint: RECT_OR_NULL_JSON_SCHEMA,
+    graphicDecalCropHint: RECT_OR_NULL_JSON_SCHEMA,
     measurementSource: {
       type: 'string',
       enum: ['exact_garment', 'body_chart_estimated', 'fit_intent_default'],
@@ -276,9 +289,20 @@ export const SIZE_GUIDE_JSON_SCHEMA = {
 
 /**
  * Gemini's OpenAPI-subset responseSchema uses `nullable: true` instead of `type: ['number', 'null']`
- * and does not accept `additionalProperties`. This helper converts cleanly.
+ * or `anyOf: [..., { type: 'null' }]`, and does not accept `additionalProperties`.
  */
 export function toGeminiSchema(node: Record<string, unknown>): Record<string, unknown> {
+  if (Array.isArray(node['anyOf'])) {
+    const variants = node['anyOf'] as Array<Record<string, unknown>>;
+    const hasNull = variants.some((v) => v['type'] === 'null');
+    const nonNullVariant = variants.find((v) => v['type'] !== 'null');
+    if (nonNullVariant) {
+      const converted = toGeminiSchema(nonNullVariant);
+      if (hasNull) converted['nullable'] = true;
+      return converted;
+    }
+  }
+
   const out: Record<string, unknown> = {};
   const rawType = node['type'];
   if (Array.isArray(rawType)) {

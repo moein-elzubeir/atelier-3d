@@ -352,19 +352,70 @@ export function extractPageSnapshot(): PageSnapshot {
  * (`SNAP_SIZE_GUIDE`) to extract size charts from modals and cross-origin iframes.
  */
 export function extractModalTables(): ModalTableSnapshot {
+  const hasRealLayout = (document.body?.getBoundingClientRect().width ?? 0) > 0;
+  const isNodeVisible = (el: Element): boolean => {
+    let cur: Element | null = el;
+    while (cur && cur !== document.documentElement) {
+      if (cur.hasAttribute('hidden') || cur.getAttribute('aria-hidden') === 'true') {
+        return false;
+      }
+      const style = window.getComputedStyle(cur);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        return false;
+      }
+      cur = cur.parentElement;
+    }
+    if (hasRealLayout) {
+      const style = window.getComputedStyle(el);
+      const htmlEl = el as HTMLElement;
+      if (htmlEl.offsetParent === null && style.position !== 'fixed' && style.position !== 'sticky') {
+        if (!el.closest('[role="dialog"], [aria-modal="true"], dialog[open]')) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  const extractVisibleText = (root: Element, limit: number): string => {
+    const parts: string[] = [];
+    let count = 0;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node && count < limit) {
+      const parent = node.parentElement;
+      if (
+        parent &&
+        !parent.closest('script, style, noscript, svg') &&
+        isNodeVisible(parent)
+      ) {
+        const txt = (node.textContent ?? '').trim().replace(/\s+/g, ' ');
+        if (txt.length > 0) {
+          parts.push(txt);
+          count += txt.length + 1;
+        }
+      }
+      node = walker.nextNode();
+    }
+    return parts.join(' ');
+  };
+
   const tableChunks: string[] = [];
   const tables = document.querySelectorAll('table');
   for (let i = 0; i < tables.length; i++) {
     const table = tables[i]!;
-    const style = window.getComputedStyle(table);
-    if (style.display === 'none' || style.visibility === 'hidden') continue;
+    if (!isNodeVisible(table)) continue;
     const rows = table.querySelectorAll('tr');
     const lines: string[] = [];
     for (let r = 0; r < rows.length; r++) {
-      const cells = rows[r]!.querySelectorAll('th, td');
+      const row = rows[r]!;
+      if (!isNodeVisible(row)) continue;
+      const cells = row.querySelectorAll('th, td');
       const cols: string[] = [];
       for (let c = 0; c < cells.length; c++) {
-        cols.push((cells[c]?.textContent ?? '').trim().replace(/\s+/g, ' '));
+        const cell = cells[c]!;
+        if (!isNodeVisible(cell)) continue;
+        cols.push(extractVisibleText(cell, 200));
       }
       if (cols.some((v) => v.length > 0)) lines.push(cols.join(' | '));
     }
@@ -373,13 +424,12 @@ export function extractModalTables(): ModalTableSnapshot {
 
   const modalChunks: string[] = [];
   const dialogs = document.querySelectorAll(
-    '[role="dialog"], [aria-modal="true"], [class*="size-guide" i], [class*="sizeguide" i], [class*="size-chart" i], [id*="size" i]',
+    '[role="dialog"], [aria-modal="true"], dialog[open], [class*="size-guide" i], [class*="sizeguide" i], [class*="size-chart" i], [class*="sizechart" i], [id*="size-guide" i], [id*="sizeguide" i], [id*="size-chart" i], [id*="sizechart" i]',
   );
   for (let i = 0; i < dialogs.length; i++) {
     const el = dialogs[i]!;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') continue;
-    const txt = (el.textContent ?? '').trim().replace(/\s+/g, ' ');
+    if (!isNodeVisible(el)) continue;
+    const txt = extractVisibleText(el, 4000);
     if (txt.length > 15) modalChunks.push(txt);
   }
 
