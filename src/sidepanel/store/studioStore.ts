@@ -78,6 +78,7 @@ interface StudioState {
   setSelectedSlot: (slot: OutfitSlotName | null) => void;
   updateSlotState: (slot: OutfitSlotName, patch: Partial<OutfitSlotState>) => void;
   updateGarmentOverride: (garmentId: string, key: NumericMeasurementKey, deltaCm: number) => Promise<void>;
+  resetGarmentOverrides: (garmentId: string) => Promise<void>;
   updateGarmentTexture: (garmentId: string, patch: Partial<GarmentItem['texture']>) => Promise<void>;
   removeGarment: (garmentId: string) => Promise<void>;
   saveCurrentLook: (name: string) => Promise<OutfitLook>;
@@ -120,6 +121,8 @@ async function sendSwMessage<T>(msg: ExtensionRequest): Promise<T> {
       const err = chrome.runtime.lastError;
       if (err) {
         reject(new Error(err.message));
+      } else if (!response) {
+        reject(new Error('Extension service worker returned an empty response.'));
       } else {
         resolve(response as T);
       }
@@ -128,6 +131,7 @@ async function sendSwMessage<T>(msg: ExtensionRequest): Promise<T> {
 }
 
 let sessionUnsub: (() => void) | null = null;
+let lastHandledReadyJobId: string | null = null;
 
 export const useStudioStore = create<StudioState>((set, get) => ({
   initialized: false,
@@ -196,14 +200,25 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     }
 
+    if (job.phase === 'ready' && job.jobId) {
+      lastHandledReadyJobId = job.jobId;
+    }
+
     if (!sessionUnsub) {
       sessionUnsub = subscribeCaptureJobState((nextJob) => {
         set({ captureJob: nextJob });
-        if (nextJob.phase === 'ready' && nextJob.garmentId) {
+        if (
+          nextJob.phase === 'ready' &&
+          nextJob.garmentId &&
+          nextJob.jobId &&
+          nextJob.jobId !== lastHandledReadyJobId
+        ) {
+          lastHandledReadyJobId = nextJob.jobId;
+          const readyGarmentId = nextJob.garmentId;
           listGarments()
             .then((fresh) => {
-              set({ garments: fresh, lastCapturedGarmentId: nextJob.garmentId });
-              if (nextJob.garmentId) get().equipGarment(nextJob.garmentId);
+              set({ garments: fresh, lastCapturedGarmentId: readyGarmentId });
+              get().equipGarment(readyGarmentId);
             })
             .catch(() => {});
         }
@@ -263,11 +278,20 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       delete nextSlots.dress;
     }
 
+    const existingSlot = nextSlots[slot];
+    const isSameItem = existingSlot?.itemId === item.id;
+    const validExistingSize =
+      isSameItem && existingSlot?.sizeLabel && item.sizes.some((s) => s.sizeLabel === existingSlot.sizeLabel)
+        ? existingSlot.sizeLabel
+        : undefined;
+
     nextSlots[slot] = {
       itemId: item.id,
-      sizeLabel: recommendSizeLabel(profile, item),
-      tucked: item.defaultStylingOptions.tucked ?? false,
-      openFront: item.defaultStylingOptions.openFront ?? (slot === 'outerwear'),
+      sizeLabel: validExistingSize ?? recommendSizeLabel(profile, item),
+      tucked: isSameItem ? existingSlot.tucked : (item.defaultStylingOptions.tucked ?? false),
+      openFront: isSameItem
+        ? existingSlot.openFront
+        : (item.defaultStylingOptions.openFront ?? slot === 'outerwear'),
     };
 
     set({ equippedSlots: nextSlots, selectedSlot: slot });
@@ -308,6 +332,20 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     await saveGarment(updated);
     set({
       garments: get().garments.map((g) => (g.id === garmentId ? updated : g)),
+    });
+  },
+
+  resetGarmentOverrides: async (garmentId) => {
+    const item = get().garments.find((g) => g.id === garmentId);
+    if (!item) return;
+    const updated: GarmentItem = {
+      ...item,
+      overrideDeltasCm: undefined,
+    };
+    await saveGarment(updated);
+    set({
+      garments: get().garments.map((g) => (g.id === garmentId ? updated : g)),
+      toastMessage: 'Reset manual fit overrides.',
     });
   },
 
@@ -392,10 +430,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         windowId: target.windowId,
         tabId: target.tabId,
       });
-      if (!res.ok) {
-        set({ toastMessage: res.error });
+      if (!res || !res.ok) {
+        set({ toastMessage: res?.error ?? 'Capture failed without a response.' });
         return;
       }
+      const currentJobId = get().captureJob.jobId;
+      if (currentJobId) lastHandledReadyJobId = currentJobId;
       const garments = await listGarments();
       set({
         garments,
@@ -425,8 +465,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         forceDifferentUrl,
       });
 
-      if (!res.ok) {
-        if (res.urlMismatch && res.expectedUrl && res.actualUrl) {
+      if (!res || !res.ok) {
+        if (res?.urlMismatch && res.expectedUrl && res.actualUrl) {
           set({
             urlMismatchPrompt: {
               garmentId,
@@ -435,11 +475,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             },
           });
         } else {
-          set({ toastMessage: res.error });
+          set({ toastMessage: res?.error ?? 'Size guide snap failed without a response.' });
         }
         return;
       }
 
+      const currentJobId = get().captureJob.jobId;
+      if (currentJobId) lastHandledReadyJobId = currentJobId;
       const fresh = await getGarment(garmentId);
       const garments = await listGarments();
       set({

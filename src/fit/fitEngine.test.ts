@@ -152,4 +152,81 @@ describe('fitEngine', () => {
     expect(recommendSizeLabel(neutralProfile, shirt)).toBe('M');
     expect(interpolateBodyCircumferenceAtY(neutralProfile, 95)).toBeGreaterThan(70);
   });
+
+  it('reports manual confidence when any overrideDeltasCm is non-zero and requires primary girth/inseam specs for exact_garment', () => {
+    const lengthOnlyTee: GarmentItem = {
+      id: 'length-only-tee',
+      createdAt: 1,
+      url: 'https://example.com/length-only',
+      brand: 'Minimal',
+      title: 'Length Only Tee',
+      category: 'top',
+      subType: 'tshirt',
+      fitIntent: 'regular',
+      measurementSource: 'fit_intent_default',
+      defaultSizeLabel: 'M',
+      defaultStylingOptions: {},
+      texture: { mode: 'solid_pbr', primaryHex: '#ffffff', fabric: 'cotton', patternType: 'solid' },
+      sizes: [{ sizeLabel: 'M', lengthCm: 71, shoulderCm: 45 }],
+    };
+
+    // Length + shoulder without primary chest/waist/hip/inseam spec must NOT claim exact_garment
+    const noPrimarySol = evaluateGarmentFit(neutralProfile, lengthOnlyTee, 'M');
+    expect(noPrimarySol.confidence).toBe('fit_intent_default');
+
+    // Adding a non-zero override delta switches confidence to 'manual'
+    const manualSol = evaluateGarmentFit(
+      neutralProfile,
+      { ...lengthOnlyTee, overrideDeltasCm: { chestGarmentCm: 3 } },
+      'M',
+    );
+    expect(manualSol.confidence).toBe('manual');
+
+    // Zero override deltas should not trigger 'manual'
+    const zeroDeltaSol = evaluateGarmentFit(
+      neutralProfile,
+      { ...lengthOnlyTee, overrideDeltasCm: { chestGarmentCm: 0 } },
+      'M',
+    );
+    expect(zeroDeltaSol.confidence).toBe('fit_intent_default');
+
+    // Primary chest spec enables exact_garment confidence
+    const primarySol = evaluateGarmentFit(
+      neutralProfile,
+      { ...lengthOnlyTee, sizes: [{ sizeLabel: 'M', chestGarmentCm: 104 }] },
+      'M',
+    );
+    expect(primarySol.confidence).toBe('exact_garment');
+  });
+
+  it('returns defaultSizeLabel from recommendSizeLabel when size rows lack measurements or tie', () => {
+    const unmeasuredItem: GarmentItem = {
+      id: 'unmeasured',
+      createdAt: 1,
+      url: 'https://example.com/unmeasured',
+      brand: 'Studio',
+      title: 'Unmeasured Knit',
+      category: 'top',
+      subType: 'sweater',
+      fitIntent: 'relaxed',
+      measurementSource: 'fit_intent_default',
+      defaultSizeLabel: 'L',
+      defaultStylingOptions: {},
+      texture: { mode: 'solid_pbr', primaryHex: '#333333', fabric: 'knit', patternType: 'solid' },
+      sizes: [{ sizeLabel: 'S' }, { sizeLabel: 'M' }, { sizeLabel: 'L' }],
+    };
+    expect(recommendSizeLabel(neutralProfile, unmeasuredItem)).toBe('L');
+
+    const tiedItem: GarmentItem = {
+      ...unmeasuredItem,
+      id: 'tied',
+      defaultSizeLabel: 'M',
+      sizes: [
+        { sizeLabel: 'S', chestGarmentCm: 106 },
+        { sizeLabel: 'M', chestGarmentCm: 106 },
+        { sizeLabel: 'L', chestGarmentCm: 106 },
+      ],
+    };
+    expect(recommendSizeLabel(neutralProfile, tiedItem)).toBe('M');
+  });
 });

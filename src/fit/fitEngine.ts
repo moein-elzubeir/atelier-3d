@@ -278,7 +278,6 @@ export function evaluateGarmentFit(
     14,
     (spec.riseCm ?? defaultRiseCm) + getDelta(item, 'riseCm'),
   );
-  if (spec.riseCm !== undefined) hasExactSpec = true;
 
   const bottomWaistbandY = heights.crotch + riseCm;
   const targetWaistBodyCm =
@@ -303,7 +302,6 @@ export function evaluateGarmentFit(
   );
 
   const shoulderImputed = spec.shoulderCm === undefined;
-  if (!shoulderImputed) hasExactSpec = true;
   const shoulderCm = Math.max(
     28,
     (spec.shoulderCm ?? (profile.shoulderWidthCm + ease.shoulder) * Math.sqrt(scaleRatio)) +
@@ -312,7 +310,6 @@ export function evaluateGarmentFit(
 
   const defaultLengthCm = profile.heightCm * getDefaultLengthRatioOfHeight(item.subType);
   const lengthImputed = spec.lengthCm === undefined;
-  if (!lengthImputed) hasExactSpec = true;
   const lengthCm = Math.max(
     24,
     (spec.lengthCm ?? defaultLengthCm) + getDelta(item, 'lengthCm'),
@@ -372,8 +369,12 @@ export function evaluateGarmentFit(
     (spec.hemWidthCm ?? defaultHemCm) + getDelta(item, 'hemWidthCm'),
   );
 
+  const hasManualOverride = Object.values(item.overrideDeltasCm ?? {}).some(
+    (delta) => typeof delta === 'number' && Number.isFinite(delta) && Math.abs(delta) > 0,
+  );
+
   const confidence: MeasurementSource =
-    item.measurementSource === 'manual'
+    item.measurementSource === 'manual' || hasManualOverride
       ? 'manual'
       : hasExactSpec
         ? 'exact_garment'
@@ -549,21 +550,37 @@ export function evaluateGarmentFit(
   };
 }
 
+function rowHasAnyMeasurement(s: SizeMeasurementsCm): boolean {
+  return (
+    s.chestGarmentCm !== undefined ||
+    s.waistGarmentCm !== undefined ||
+    s.hipGarmentCm !== undefined ||
+    s.shoulderCm !== undefined ||
+    s.lengthCm !== undefined ||
+    s.sleeveLengthCm !== undefined ||
+    s.riseCm !== undefined ||
+    s.inseamCm !== undefined ||
+    s.bodyChestRangeCm !== undefined ||
+    s.bodyWaistRangeCm !== undefined ||
+    s.bodyHipRangeCm !== undefined
+  );
+}
+
 /**
  * Recommends the closest-fitting size label from `item.sizes` for the active BodyProfile.
+ * Falls back to `item.defaultSizeLabel` if all size rows lack measurements or tie.
  */
 export function recommendSizeLabel(
   rawProfile: BodyProfile,
   item: GarmentItem,
 ): string {
   if (item.sizes.length === 0) return item.defaultSizeLabel;
+  if (!item.sizes.some(rowHasAnyMeasurement)) return item.defaultSizeLabel;
+
   const profile = clampBodyProfile(rawProfile);
   const ease = getEasePreset(item.category, item.fitIntent);
 
-  let bestLabel = item.sizes[0]!.sizeLabel;
-  let bestScore = Number.POSITIVE_INFINITY;
-
-  for (const s of item.sizes) {
+  const scores = item.sizes.map((s) => {
     const sol = evaluateGarmentFit(profile, item, s.sizeLabel);
     let penalty = 0;
     for (const z of sol.zones) {
@@ -576,10 +593,16 @@ export function recommendSizeLabel(
       }
       if (z.status === 'too_tight') penalty += 35;
     }
-    if (penalty < bestScore) {
-      bestScore = penalty;
-      bestLabel = s.sizeLabel;
-    }
+    return { sizeLabel: s.sizeLabel, penalty };
+  });
+
+  const bestScore = Math.min(...scores.map((s) => s.penalty));
+  const winners = scores.filter((s) => Math.abs(s.penalty - bestScore) < 1e-6);
+  if (winners.length === scores.length) {
+    return item.defaultSizeLabel;
   }
-  return bestLabel;
+  if (winners.length > 1 && winners.some((w) => w.sizeLabel === item.defaultSizeLabel)) {
+    return item.defaultSizeLabel;
+  }
+  return winners[0]?.sizeLabel ?? item.defaultSizeLabel;
 }

@@ -64,13 +64,18 @@ export function SettingsModal() {
           { type: 'TEST_LLM_CONNECTION', provider, model, apiKey },
           (r) => {
             if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+            else if (!r) reject(new Error('Extension service worker returned an empty response.'));
             else resolve(r as TestLlmResponse);
           },
         );
       });
-      setTestResult(
-        res.ok ? `Connected (${res.latencyMs} ms · ${res.model})` : `Failed: ${res.error}`,
-      );
+      if (!res) {
+        setTestResult('Failed: Empty response from service worker.');
+      } else {
+        setTestResult(
+          res.ok ? `Connected (${res.latencyMs} ms · ${res.model})` : `Failed: ${res.error}`,
+        );
+      }
     } catch (err) {
       setTestResult(`Error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
