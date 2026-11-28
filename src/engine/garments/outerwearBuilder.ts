@@ -34,6 +34,8 @@ export function buildOuterwearMesh(
   const waistSpec = circumferenceToEllipseRadii(gp.waistCircM, 0.79);
   const hemSpec = circumferenceToEllipseRadii(gp.hemCircM, 0.8);
 
+  const neckRing = body.torsoRings[body.torsoRings.length - 1]!;
+
   const sampleOuterRadius = (y: number): { rx: number; rz: number } => {
     const t = Math.min(1, Math.max(0, (hpsY - y) / Math.max(0.25, hpsY - hemY)));
     let specRx: number;
@@ -58,21 +60,10 @@ export function buildOuterwearMesh(
           rz: body.sampleTorsoAtY(Math.max(body.crotchY, y)).rz + 0.006,
         };
 
-    return {
-      rx: Math.max(specRx, under.rx + outerClearanceM),
-      rz: Math.max(specRz, under.rz + outerClearanceM),
-    };
-  };
+    const baseRx = Math.max(specRx, under.rx + outerClearanceM);
+    const baseRz = Math.max(specRz, under.rz + outerClearanceM);
 
-  const ringCount = 14;
-  const rings: LoftRing[] = [];
-  const neckRing = body.torsoRings[body.torsoRings.length - 1]!;
-  const neckMod = makeNecklineDropFn(item.neckline ?? 'collar');
-
-  for (let i = 0; i <= ringCount; i++) {
-    const frac = i / ringCount;
-    const y = hemY + (hpsY - hemY) * frac;
-    const { rx, rz } = sampleOuterRadius(y);
+    const frac = Math.min(1, Math.max(0, (y - hemY) / Math.max(0.05, hpsY - hemY)));
     const isShoulderCap = frac > 0.9;
     const capT = isShoulderCap ? (frac - 0.9) / 0.1 : 0;
     const shoulderPadBoost =
@@ -82,14 +73,32 @@ export function buildOuterwearMesh(
           : 0
         : 0;
 
+    const shapedRx = isShoulderCap
+      ? baseRx * (1 - capT) + Math.max(neckRing.rx + 0.022, baseRx * 0.5) * capT
+      : baseRx + shoulderPadBoost;
+    const shapedRz = isShoulderCap
+      ? baseRz * (1 - capT) + Math.max(neckRing.rz + 0.022, baseRz * 0.6) * capT
+      : baseRz;
+
+    return {
+      rx: Math.max(shapedRx, under.rx + 0.006),
+      rz: Math.max(shapedRz, under.rz + 0.006),
+    };
+  };
+
+  const ringCount = 14;
+  const rings: LoftRing[] = [];
+  const neckMod = makeNecklineDropFn(item.neckline ?? 'collar');
+
+  for (let i = 0; i <= ringCount; i++) {
+    const frac = i / ringCount;
+    const y = hemY + (hpsY - hemY) * frac;
+    const { rx, rz } = sampleOuterRadius(y);
+
     rings.push({
       y,
-      rx: isShoulderCap
-        ? rx * (1 - capT) + Math.max(neckRing.rx + 0.022, rx * 0.5) * capT
-        : rx + shoulderPadBoost,
-      rz: isShoulderCap
-        ? rz * (1 - capT) + Math.max(neckRing.rz + 0.022, rz * 0.6) * capT
-        : rz,
+      rx,
+      rz,
       zOffset: y >= body.crotchY ? body.sampleTorsoAtY(y).zOffset ?? 0 : 0,
       v: frac,
       yMod: i === ringCount ? neckMod : undefined,
@@ -104,7 +113,10 @@ export function buildOuterwearMesh(
     const bodyShell = buildDualShellOpenFront(rings, openGapRad, 0.0028, 34);
     parts.push({ geometry: bodyShell, materialIndex: 0 });
   } else {
-    const closedShell = loftRingsToGeometry(rings, { radialSegments: 36 });
+    const closedShell = loftRingsToGeometry(rings, {
+      radialSegments: 36,
+      uvMode: 'front_back_atlas',
+    });
     parts.push({ geometry: closedShell, materialIndex: 0 });
   }
 
@@ -120,6 +132,7 @@ export function buildOuterwearMesh(
       startAngle: openFront ? 0.38 : 0.12,
       endAngle: Math.PI * 2 - (openFront ? 0.38 : 0.12),
       closedLoop: false,
+      uvMode: 'front_back_atlas',
     },
   );
   parts.push({ geometry: collarGeo, materialIndex: 0 });

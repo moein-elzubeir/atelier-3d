@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ParametricFitSolution } from '@/fit/fitEngine';
 import type { GarmentItem, NecklineStyle } from '@/types/domain';
-import { circumferenceToEllipseRadii } from '../bodyLandmarks';
+import { computeTopRenderEnvelopeAtY, computeTopVerticalBounds } from '../envelopes';
 import {
   buildLimbTube,
   loftRingsToGeometry,
@@ -94,71 +94,14 @@ export function buildTopMesh(
 ): GarmentMeshOutput {
   const gp = fit.geometryParams;
   const clearanceM = 0.006;
-  const hpsY = body.shoulderY + 0.012;
-  const rawHemY = Math.max(body.kneeY, hpsY - gp.lengthM);
+  const { hpsY, topY, effectiveHemY } = computeTopVerticalBounds(body, fit, item, layerContext);
 
-  const tucked = layerContext.tucked;
-  const tuckWaistY = layerContext.activeBottomWaistbandY ?? body.waistY;
-  const effectiveHemY = tucked ? Math.min(rawHemY, tuckWaistY - 0.03) : rawHemY;
-
-  const chestSpec = circumferenceToEllipseRadii(gp.chestCircM, 0.76);
-  const waistSpec = circumferenceToEllipseRadii(gp.waistCircM, 0.77);
-  const hemSpec = circumferenceToEllipseRadii(gp.hemCircM, 0.78);
-
-  const sampleRenderRadius = (y: number): { rx: number; rz: number } => {
-    const b = body.sampleTorsoAtY(y);
-    const tFromShoulder = Math.min(1, Math.max(0, (hpsY - y) / Math.max(0.2, hpsY - rawHemY)));
-    let targetRx = chestSpec.rx;
-    let targetRz = chestSpec.rz;
-
-    if (tFromShoulder < 0.42) {
-      targetRx = chestSpec.rx;
-      targetRz = chestSpec.rz;
-    } else if (tFromShoulder < 0.72) {
-      const k = (tFromShoulder - 0.42) / 0.3;
-      const midRx = item.fitIntent === 'boxy' || item.fitIntent === 'oversized'
-        ? chestSpec.rx * 0.99
-        : waistSpec.rx;
-      const midRz = item.fitIntent === 'boxy' || item.fitIntent === 'oversized'
-        ? chestSpec.rz * 0.99
-        : waistSpec.rz;
-      targetRx = chestSpec.rx + (midRx - chestSpec.rx) * k;
-      targetRz = chestSpec.rz + (midRz - chestSpec.rz) * k;
-    } else {
-      const k = (tFromShoulder - 0.72) / 0.28;
-      targetRx = waistSpec.rx + (hemSpec.rx - waistSpec.rx) * k;
-      targetRz = waistSpec.rz + (hemSpec.rz - waistSpec.rz) * k;
-    }
-
-    // Smooth 4cm blousing taper into waistband when tucked
-    if (tucked && y <= tuckWaistY + 0.04) {
-      const bottomRx = layerContext.activeBottomWaistRx ?? b.rx + 0.008;
-      const bottomRz = layerContext.activeBottomWaistRz ?? b.rz + 0.008;
-      const tuckedTargetRx = Math.max(b.rx + 0.002, bottomRx - 0.002);
-      const tuckedTargetRz = Math.max(b.rz + 0.002, bottomRz - 0.002);
-      if (y <= tuckWaistY) {
-        return { rx: tuckedTargetRx, rz: tuckedTargetRz };
-      }
-      const blend = (tuckWaistY + 0.04 - y) / 0.04;
-      const smooth = blend * blend * (3 - 2 * blend);
-      const outerRx = Math.max(b.rx + clearanceM, targetRx);
-      const outerRz = Math.max(b.rz + clearanceM, targetRz);
-      return {
-        rx: outerRx + (tuckedTargetRx - outerRx) * smooth,
-        rz: outerRz + (tuckedTargetRz - outerRz) * smooth,
-      };
-    }
-
-    return {
-      rx: Math.max(b.rx + clearanceM, targetRx),
-      rz: Math.max(b.rz + clearanceM, targetRz),
-    };
-  };
+  const sampleRenderRadius = (y: number): { rx: number; rz: number } =>
+    computeTopRenderEnvelopeAtY(body, fit, item, layerContext, y);
 
   const ringCount = 12;
   const rings: LoftRing[] = [];
   const neckMod = makeNecklineDropFn(item.neckline);
-  const topY = item.neckline === 'strapless' ? body.chestY + 0.04 : hpsY;
 
   for (let i = 0; i <= ringCount; i++) {
     const frac = i / ringCount;
@@ -166,26 +109,10 @@ export function buildTopMesh(
     const b = body.sampleTorsoAtY(y);
     const { rx, rz } = sampleRenderRadius(y);
 
-    // Taper smoothly toward neck ring at the very top station
-    const isShoulderCap = frac > 0.88 && item.neckline !== 'strapless';
-    const neckRing = body.torsoRings[body.torsoRings.length - 1]!;
-    const capT = isShoulderCap ? (frac - 0.88) / 0.12 : 0;
-
-    // Slight drop-shoulder flare right around armpit/shoulder line
-    const shoulderBoost =
-      frac > 0.72 && frac < 0.92 ? Math.min(0.032, gp.shoulderDropM * 0.65) : 0;
-
-    const finalRx = isShoulderCap
-      ? rx * (1 - capT) + Math.max(neckRing.rx + 0.012, rx * 0.46) * capT
-      : rx + shoulderBoost;
-    const finalRz = isShoulderCap
-      ? rz * (1 - capT) + Math.max(neckRing.rz + 0.012, rz * 0.56) * capT
-      : rz;
-
     rings.push({
       y,
-      rx: finalRx,
-      rz: finalRz,
+      rx,
+      rz,
       zOffset: b.zOffset ?? 0,
       v: frac,
       yMod: i === ringCount ? neckMod : undefined,
@@ -193,7 +120,10 @@ export function buildTopMesh(
   }
 
   const parts: Array<{ geometry: THREE.BufferGeometry; materialIndex: number }> = [];
-  const torsoGeo = loftRingsToGeometry(rings, { radialSegments: 36 });
+  const torsoGeo = loftRingsToGeometry(rings, {
+    radialSegments: 36,
+    uvMode: 'front_back_atlas',
+  });
   parts.push({ geometry: torsoGeo, materialIndex: 0 });
 
   // Collar / turtleneck rim band
@@ -205,7 +135,7 @@ export function buildTopMesh(
         { y: hpsY - 0.005, rx: neckBase.rx + 0.016, rz: neckBase.rz + 0.016, v: 0.92 },
         { y: hpsY + collarHeight, rx: neckBase.rx + 0.013, rz: neckBase.rz + 0.014, v: 1.0 },
       ],
-      { radialSegments: 28 },
+      { radialSegments: 28, uvMode: 'front_back_atlas' },
     );
     parts.push({ geometry: collarGeo, materialIndex: 0 });
   }

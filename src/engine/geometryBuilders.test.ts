@@ -1,10 +1,11 @@
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_BODY_PROFILES, STARTER_GARMENTS } from '@/types/defaults';
 import type { BodyProfile, GarmentItem } from '@/types/domain';
 import { circumferenceToEllipseRadii, computeBodyLandmarks } from './bodyLandmarks';
 import { resolveOutfitLayering } from './layeringEngine';
 import { buildMannequinGeometry } from './mannequinBuilder';
+import { buildDualShellOpenFront, buildLimbTube, loftRingsToGeometry } from './meshUtils';
 import { defaultMeshRegistry } from './registry';
 
 function assertValidGeometry(geo: THREE.BufferGeometry, label: string): void {
@@ -48,6 +49,191 @@ describe('parametric 3D engine & layering', () => {
     }
   });
 
+  it('maps front_back_atlas UVs with front-center at u ≈ 0.25 and back-center at u ≈ 0.75', () => {
+    const geo = loftRingsToGeometry(
+      [
+        { y: 0.8, rx: 0.18, rz: 0.14 },
+        { y: 1.2, rx: 0.19, rz: 0.15 },
+      ],
+      { radialSegments: 36, uvMode: 'front_back_atlas' },
+    );
+    const pos = geo.getAttribute('position');
+    const uv = geo.getAttribute('uv');
+
+    let foundFront = false;
+    let foundBack = false;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const u = uv.getX(i);
+      if (Math.abs(x) < 0.005 && z > 0.1) {
+        expect(u).toBeCloseTo(0.25, 2);
+        foundFront = true;
+      }
+      if (Math.abs(x) < 0.005 && z < -0.1) {
+        expect(u).toBeCloseTo(0.75, 2);
+        foundBack = true;
+      }
+    }
+    expect(foundFront).toBe(true);
+    expect(foundBack).toBe(true);
+    geo.dispose();
+  });
+
+  it('produces outward face & cap normals on loftRingsToGeometry, buildLimbTube, and buildDualShellOpenFront', () => {
+    // 1. loftRingsToGeometry caps
+    const cappedCylinder = loftRingsToGeometry(
+      [
+        { y: 0, rx: 0.15, rz: 0.15 },
+        { y: 0.5, rx: 0.15, rz: 0.15 },
+      ],
+      { radialSegments: 24, capBottom: true, capTop: true },
+    );
+    const cPos = cappedCylinder.getAttribute('position');
+    const cNorm = cappedCylinder.getAttribute('normal');
+    // Second-to-last vertex is bottom cap center, last vertex is top cap center
+    const bottomCenterIdx = cPos.count - 2;
+    const topCenterIdx = cPos.count - 1;
+    expect(cNorm.getY(bottomCenterIdx)).toBeLessThan(-0.5);
+    expect(cNorm.getY(topCenterIdx)).toBeGreaterThan(0.5);
+    cappedCylinder.dispose();
+
+    // 2. buildLimbTube caps
+    const dir = new THREE.Vector3(0.3, -0.95, 0.05).normalize();
+    const tube = buildLimbTube({
+      origin: [0.2, 1.3, 0],
+      direction: [dir.x, dir.y, dir.z],
+      stations: [
+        { distM: 0, radiusM: 0.06 },
+        { distM: 0.4, radiusM: 0.05 },
+      ],
+      radialSegments: 16,
+      capStart: true,
+      capEnd: true,
+    });
+    const tPos = tube.getAttribute('position');
+    const tNorm = tube.getAttribute('normal');
+    const startCapIdx = tPos.count - 2;
+    const endCapIdx = tPos.count - 1;
+    const startN = new THREE.Vector3(tNorm.getX(startCapIdx), tNorm.getY(startCapIdx), tNorm.getZ(startCapIdx));
+    const endN = new THREE.Vector3(tNorm.getX(endCapIdx), tNorm.getY(endCapIdx), tNorm.getZ(endCapIdx));
+    expect(startN.dot(dir.clone().negate())).toBeGreaterThan(0.5);
+    expect(endN.dot(dir)).toBeGreaterThan(0.5);
+    tube.dispose();
+
+    // 3. buildDualShellOpenFront: outer radial normals outward, inner lining radial normals inward,
+    //    and top/collar rim normals upward (+Y)
+    const dual = buildDualShellOpenFront(
+      [
+        { y: 0.7, rx: 0.2, rz: 0.16 },
+        { y: 1.0, rx: 0.2, rz: 0.16 },
+        { y: 1.3, rx: 0.2, rz: 0.16 },
+      ],
+      0.44,
+      0.003,
+      32,
+    );
+    const dPos = dual.getAttribute('position');
+    const dNorm = dual.getAttribute('normal');
+    const dIdx = dual.getIndex()!;
+    const group0 = dual.groups.filter((g) => g.materialIndex === 0);
+    const group1 = dual.groups.filter((g) => g.materialIndex === 1);
+    expect(group0.length).toBeGreaterThan(0);
+    expect(group1.length).toBeGreaterThan(0);
+
+    // Check outer shell (first group0) mid-height vertices face radially outward
+    let outerSideChecked = 0;
+    const outerGrp = group0[0]!;
+    for (let k = outerGrp.start; k < outerGrp.start + outerGrp.count; k++) {
+      const vi = dIdx.getX(k);
+      const y = dPos.getY(vi);
+      if (Math.abs(y - 1.0) < 0.01) {
+        const dot = dPos.getX(vi) * dNorm.getX(vi) + dPos.getZ(vi) * dNorm.getZ(vi);
+        expect(dot).toBeGreaterThan(0);
+        outerSideChecked++;
+      }
+    }
+    expect(outerSideChecked).toBeGreaterThan(10);
+
+    // Check inner lining (group1) mid-height vertices face radially inward
+    let innerSideChecked = 0;
+    const innerGrp = group1[0]!;
+    for (let k = innerGrp.start; k < innerGrp.start + innerGrp.count; k++) {
+      const vi = dIdx.getX(k);
+      const y = dPos.getY(vi);
+      if (Math.abs(y - 1.0) < 0.01) {
+        const dot = dPos.getX(vi) * dNorm.getX(vi) + dPos.getZ(vi) * dNorm.getZ(vi);
+        expect(dot).toBeLessThan(0);
+        innerSideChecked++;
+      }
+    }
+    expect(innerSideChecked).toBeGreaterThan(10);
+
+    // Check top/collar rim strip (second group0 = rimGeo) has upward (+Y) normals at y ≈ 1.3
+    let topRimUpward = 0;
+    const rimGrp = group0[1]!;
+    for (let k = rimGrp.start; k < rimGrp.start + rimGrp.count; k++) {
+      const vi = dIdx.getX(k);
+      if (Math.abs(dPos.getY(vi) - 1.3) < 0.005 && dNorm.getY(vi) > 0.5) {
+        topRimUpward++;
+      }
+    }
+    expect(topRimUpward).toBeGreaterThan(10);
+    dual.dispose();
+  });
+
+  it('shortens tucked standard top hem to tuckWaistY - 0.03 instead of hanging to rawHemY', async () => {
+    const profile = DEFAULT_BODY_PROFILES[0]!;
+    const garments = new Map<string, GarmentItem>(STARTER_GARMENTS.map((g) => [g.id, g]));
+
+    const untuckedScene = resolveOutfitLayering(profile, garments, {
+      top: { itemId: 'starter-tee', sizeLabel: 'M', tucked: false },
+      bottom: { itemId: 'starter-trousers', sizeLabel: 'M' },
+    });
+    const tuckedScene = resolveOutfitLayering(profile, garments, {
+      top: { itemId: 'starter-tee', sizeLabel: 'M', tucked: true },
+      bottom: { itemId: 'starter-trousers', sizeLabel: 'M' },
+    });
+
+    const untuckedTop = untuckedScene.items.find((i) => i.slot === 'top')!;
+    const tuckedTop = tuckedScene.items.find((i) => i.slot === 'top')!;
+    const tuckWaistY = tuckedTop.layerContext.activeBottomWaistbandY!;
+
+    const untuckedMesh = await defaultMeshRegistry.buildGarment(
+      untuckedScene.body,
+      untuckedTop.fit,
+      untuckedTop.item,
+      untuckedTop.layerContext,
+    );
+    const tuckedMesh = await defaultMeshRegistry.buildGarment(
+      tuckedScene.body,
+      tuckedTop.fit,
+      tuckedTop.item,
+      tuckedTop.layerContext,
+    );
+
+    const minY = (geo: THREE.BufferGeometry): number => {
+      const pos = geo.getAttribute('position');
+      let m = Infinity;
+      for (let i = 0; i < pos.count; i++) m = Math.min(m, pos.getY(i));
+      return m;
+    };
+
+    const rawHemY = Math.max(
+      untuckedScene.body.kneeY,
+      untuckedScene.body.shoulderY + 0.012 - untuckedTop.fit.geometryParams.lengthM,
+    );
+    const untuckedMinY = minY(untuckedMesh.geometry);
+    const tuckedMinY = minY(tuckedMesh.geometry);
+
+    expect(untuckedMinY).toBeCloseTo(rawHemY, 2);
+    expect(tuckedMinY).toBeGreaterThanOrEqual(tuckWaistY - 0.035);
+    expect(tuckedMinY).toBeLessThan(tuckWaistY);
+
+    untuckedMesh.geometry.dispose();
+    tuckedMesh.geometry.dispose();
+  });
+
   it('builds valid mannequin geometry across default and extreme body profiles (waist > chest, heels)', () => {
     const extremeProfile: BodyProfile = {
       ...DEFAULT_BODY_PROFILES[0]!,
@@ -68,7 +254,7 @@ describe('parametric 3D engine & layering', () => {
     }
   });
 
-  it('builds valid meshes for all 5 garment categories + enforces non-clipping render envelope', async () => {
+  it('builds valid meshes for all 5 garment categories + enforces non-clipping render envelopes everywhere', async () => {
     const profile = DEFAULT_BODY_PROFILES[0]!;
     const dressItem: GarmentItem = {
       id: 'test-dress',
@@ -88,6 +274,30 @@ describe('parametric 3D engine & layering', () => {
       sizes: [{ sizeLabel: 'M', chestGarmentCm: 98, waistGarmentCm: 82, hipGarmentCm: 105, lengthCm: 116 }],
     };
 
+    const longCoatItem: GarmentItem = {
+      ...STARTER_GARMENTS[2]!,
+      id: 'test-long-coat',
+      subType: 'coat',
+      fitIntent: 'slim',
+      sizes: [{ sizeLabel: 'S', chestGarmentCm: 104, waistGarmentCm: 92, lengthCm: 112, sleeveLengthCm: 62 }],
+    };
+
+    const lowRiseJeans: GarmentItem = {
+      ...STARTER_GARMENTS[1]!,
+      id: 'test-low-rise-jeans',
+      subType: 'jeans',
+      fitIntent: 'slim',
+      sizes: [
+        {
+          sizeLabel: 'M',
+          waistGarmentCm: 76,
+          hipGarmentCm: 98,
+          riseCm: 20,
+          inseamCm: 78,
+        },
+      ],
+    };
+
     const heelItem: GarmentItem = {
       ...STARTER_GARMENTS[3]!,
       id: 'test-heel',
@@ -95,12 +305,12 @@ describe('parametric 3D engine & layering', () => {
     };
 
     const garments = new Map<string, GarmentItem>(
-      [...STARTER_GARMENTS, dressItem, heelItem].map((g) => [g.id, g]),
+      [...STARTER_GARMENTS, dressItem, longCoatItem, lowRiseJeans, heelItem].map((g) => [g.id, g]),
     );
 
-    // Outfit 1: tucked tee + pleated trousers + open-front blazer + heels
+    // Outfit 1: untucked oversized/boxy tee (L) + pleated trousers + slim open-front blazer (S) + heels
     const scene = resolveOutfitLayering(profile, garments, {
-      top: { itemId: 'starter-tee', sizeLabel: 'L', tucked: true },
+      top: { itemId: 'starter-tee', sizeLabel: 'L', tucked: false },
       bottom: { itemId: 'starter-trousers', sizeLabel: 'M' },
       outerwear: { itemId: 'starter-blazer', sizeLabel: 'S', openFront: true },
       footwear: { itemId: 'test-heel', sizeLabel: 'EU 41' },
@@ -128,23 +338,31 @@ describe('parametric 3D engine & layering', () => {
     expect(matIndices.has(0)).toBe(true);
     expect(matIndices.has(1)).toBe(true);
 
-    // Verify strict non-clipping radial ordering: outerRenderR > topRenderR > bodyR at chestY
+    // Verify strict non-clipping radial ordering: outerRenderR > topRenderR > bodyR at chestY, waistY, and armpitY
     const topOut = builtBySlot.get('top')!;
-    const chestY = scene.body.chestY;
-    const bodyChest = scene.body.sampleTorsoAtY(chestY);
-    const topChest = topOut.renderEnvelopeAtY!(chestY);
-    const outerChest = blazerOut.renderEnvelopeAtY!(chestY);
-    expect(topChest.rx).toBeGreaterThan(bodyChest.rx);
-    expect(outerChest.rx).toBeGreaterThan(topChest.rx);
+    for (const [label, y] of [
+      ['chestY', scene.body.chestY],
+      ['waistY', scene.body.waistY],
+      ['armpitY', scene.body.armpitY],
+    ] as const) {
+      const bodyR = scene.body.sampleTorsoAtY(y);
+      const topR = topOut.renderEnvelopeAtY!(y);
+      const outerR = blazerOut.renderEnvelopeAtY!(y);
+      expect(topR.rx, `top.rx > body.rx at ${label}`).toBeGreaterThan(bodyR.rx);
+      expect(outerR.rx, `outer.rx > top.rx at ${label}`).toBeGreaterThan(topR.rx);
+      expect(topR.rz, `top.rz > body.rz at ${label}`).toBeGreaterThan(bodyR.rz);
+      expect(outerR.rz, `outer.rz > top.rz at ${label}`).toBeGreaterThan(topR.rz);
+    }
 
     for (const out of builtBySlot.values()) out.geometry.dispose();
 
-    // Outfit 2: midi dress + closed outerwear + loafer
+    // Outfit 2: midi dress + slim long coat -> outerRenderR > dressRenderR below hipY
     const dressScene = resolveOutfitLayering(profile, garments, {
       dress: { itemId: 'test-dress', sizeLabel: 'M' },
-      outerwear: { itemId: 'starter-blazer', sizeLabel: 'M', openFront: false },
+      outerwear: { itemId: 'test-long-coat', sizeLabel: 'S', openFront: false },
       footwear: { itemId: 'starter-loafer', sizeLabel: 'EU 41' },
     });
+    const dressBuilt = new Map<string, Awaited<ReturnType<typeof defaultMeshRegistry.buildGarment>>>();
     for (const resolved of dressScene.items) {
       const out = await defaultMeshRegistry.buildGarment(
         dressScene.body,
@@ -153,7 +371,39 @@ describe('parametric 3D engine & layering', () => {
         resolved.layerContext,
       );
       assertValidGeometry(out.geometry, `dressScene:${resolved.slot}`);
-      out.geometry.dispose();
+      dressBuilt.set(resolved.slot, out);
     }
+    const belowHipY = dressScene.body.hipY - 0.14;
+    const dressBelowHip = dressBuilt.get('dress')!.renderEnvelopeAtY!(belowHipY);
+    const coatBelowHip = dressBuilt.get('outerwear')!.renderEnvelopeAtY!(belowHipY);
+    expect(coatBelowHip.rx).toBeGreaterThan(dressBelowHip.rx);
+    expect(coatBelowHip.rz).toBeGreaterThan(dressBelowHip.rz);
+    for (const out of dressBuilt.values()) out.geometry.dispose();
+
+    // Outfit 3: tucked top into low-rise jeans -> tuckedTopR < bottomWaistR at waistbandY
+    const lowRiseScene = resolveOutfitLayering(profile, garments, {
+      top: { itemId: 'starter-tee', sizeLabel: 'M', tucked: true },
+      bottom: { itemId: 'test-low-rise-jeans', sizeLabel: 'M' },
+    });
+    const lowRiseTop = lowRiseScene.items.find((i) => i.slot === 'top')!;
+    const lowRiseBottom = lowRiseScene.items.find((i) => i.slot === 'bottom')!;
+    const lowRiseTopOut = await defaultMeshRegistry.buildGarment(
+      lowRiseScene.body,
+      lowRiseTop.fit,
+      lowRiseTop.item,
+      lowRiseTop.layerContext,
+    );
+    const lowRiseBottomOut = await defaultMeshRegistry.buildGarment(
+      lowRiseScene.body,
+      lowRiseBottom.fit,
+      lowRiseBottom.item,
+      lowRiseBottom.layerContext,
+    );
+    const wbY = lowRiseBottomOut.waistbandY!;
+    const tuckedAtWb = lowRiseTopOut.renderEnvelopeAtY!(wbY);
+    expect(tuckedAtWb.rx).toBeLessThan(lowRiseBottomOut.waistbandRx!);
+    expect(tuckedAtWb.rz).toBeLessThan(lowRiseBottomOut.waistbandRz!);
+    lowRiseTopOut.geometry.dispose();
+    lowRiseBottomOut.geometry.dispose();
   });
 });
