@@ -70,7 +70,11 @@ async function fetchImageWithRefererRule(url: string, tabOrigin: string): Promis
           },
           condition: {
             urlFilter: `${targetUrl.origin}${targetUrl.pathname}`,
-            resourceTypes: [chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST],
+            requestDomains: [targetUrl.hostname],
+            resourceTypes: [
+              chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+              chrome.declarativeNetRequest.ResourceType.OTHER,
+            ],
           },
         },
       ],
@@ -219,8 +223,46 @@ export async function fetchCandidateImages(
   return prepared;
 }
 
-export async function dataUrlToPngBase64(dataUrl: string): Promise<string> {
-  const commaIdx = dataUrl.indexOf(',');
-  if (commaIdx === -1) return dataUrl;
-  return dataUrl.slice(commaIdx + 1);
+/**
+ * Converts a `captureVisibleTab` PNG data URL into raw base64, downscaling HiDPI/4K
+ * screenshots via `OffscreenCanvas` to at most `maxEdge` px before Vision LLM upload.
+ */
+export async function dataUrlToPngBase64(dataUrl: string, maxEdge = 1600): Promise<string> {
+  const stripPrefix = (url: string): string => {
+    const commaIdx = url.indexOf(',');
+    return commaIdx === -1 ? url : url.slice(commaIdx + 1);
+  };
+
+  if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') {
+    return stripPrefix(dataUrl);
+  }
+
+  let bitmap: ImageBitmap | null = null;
+  try {
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    bitmap = await createImageBitmap(blob);
+
+    const longestEdge = Math.max(bitmap.width, bitmap.height);
+    if (longestEdge <= maxEdge) {
+      return stripPrefix(dataUrl);
+    }
+
+    const scale = maxEdge / longestEdge;
+    const outW = Math.max(1, Math.round(bitmap.width * scale));
+    const outH = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = new OffscreenCanvas(outW, outH);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return stripPrefix(dataUrl);
+    }
+    ctx.drawImage(bitmap, 0, 0, outW, outH);
+    const pngBlob = await canvas.convertToBlob({ type: 'image/png' });
+    const buf = await pngBlob.arrayBuffer();
+    return arrayBufferToBase64(buf);
+  } catch {
+    return stripPrefix(dataUrl);
+  } finally {
+    bitmap?.close();
+  }
 }
