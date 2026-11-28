@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { getBlob } from '@/storage/db';
-import type { GarmentItem } from '@/types/domain';
+import type { GarmentItem, NormalizedRect } from '@/types/domain';
 import { dilateMaskedEdges, segmentFlatLayGarment } from './flatLayProjector';
 import { createFabricMaterial, createLiningMaterial } from './pbrMaterials';
 import {
+  compositeChestGraphicDecalAtlas,
+  compositeFrontBackAtlas,
   cropRgbaBuffer,
   equalizeAndMakeTileableSwatch,
+  tileRgbaBuffer,
   type RgbaImageBuffer,
 } from './swatchExtractor';
 
@@ -152,16 +155,94 @@ export interface BuiltGarmentMaterials {
   fallbackNote?: string;
 }
 
+function formatRectKey(rect?: NormalizedRect): string {
+  if (!rect) return 'auto';
+  return `${rect.x.toFixed(2)},${rect.y.toFixed(2)},${rect.w.toFixed(2)},${rect.h.toFixed(2)}`;
+}
+
 export function computeTextureCacheKey(item: GarmentItem): string {
   const t = item.texture;
-  const crop = t.cropRect ? `${t.cropRect.x.toFixed(2)},${t.cropRect.y.toFixed(2)},${t.cropRect.w.toFixed(2)},${t.cropRect.h.toFixed(2)}` : 'auto';
-  return `${item.id}:${t.mode}:${t.fabric}:${t.primaryHex}:${t.swatchBlobKey ?? ''}:${t.frontImageBlobKey ?? ''}:${crop}`;
+  const crop = formatRectKey(t.cropRect);
+  const decalCrop = t.decalCropRect ? formatRectKey(t.decalCropRect) : 'none';
+  return [
+    item.id,
+    t.mode,
+    t.fabric,
+    t.patternType,
+    t.primaryHex,
+    t.swatchBlobKey ?? '',
+    t.frontImageBlobKey ?? '',
+    t.backImageBlobKey ?? '',
+    t.decalBlobKey ?? '',
+    crop,
+    decalCrop,
+  ].join(':');
+}
+
+export type FlatLayAtlasResult =
+  | { ok: true; atlas: RgbaImageBuffer; usedBackImage: boolean }
+  | { ok: false; failureReason: string };
+
+/**
+ * Pure front+back flat-lay atlas builder:
+ *   - Composites segmented/dilated front torso-core into u ∈ [0, 0.5]
+ *   - Composites segmented/dilated back torso-core (when available and sane) into u ∈ [0.5, 1.0],
+ *     or falls back to an equalized fabric swatch extracted from the front garment core.
+ */
+export function buildFlatLayFrontBackAtlas(
+  frontRgba: RgbaImageBuffer,
+  backRgba?: RgbaImageBuffer | null,
+  fallbackCropRect?: NormalizedRect,
+  panelSize = 256,
+): FlatLayAtlasResult {
+  const segFront = segmentFlatLayGarment(frontRgba);
+  if (!segFront.passedSanityCheck) {
+    return {
+      ok: false,
+      failureReason: segFront.failureReason ?? 'Front flat-lay segmentation failed sanity check',
+    };
+  }
+
+  const dilatedFront = dilateMaskedEdges(frontRgba, segFront.mask, 10);
+  const frontCore = cropRgbaBuffer(dilatedFront, {
+    x: segFront.torsoCoreRect.x / frontRgba.width,
+    y: segFront.torsoCoreRect.y / frontRgba.height,
+    w: segFront.torsoCoreRect.w / frontRgba.width,
+    h: segFront.torsoCoreRect.h / frontRgba.height,
+  });
+
+  let backPanel: RgbaImageBuffer | null = null;
+  let usedBackImage = false;
+  if (backRgba) {
+    const segBack = segmentFlatLayGarment(backRgba);
+    if (segBack.passedSanityCheck) {
+      const dilatedBack = dilateMaskedEdges(backRgba, segBack.mask, 10);
+      backPanel = cropRgbaBuffer(dilatedBack, {
+        x: segBack.torsoCoreRect.x / backRgba.width,
+        y: segBack.torsoCoreRect.y / backRgba.height,
+        w: segBack.torsoCoreRect.w / backRgba.width,
+        h: segBack.torsoCoreRect.h / backRgba.height,
+      });
+      usedBackImage = true;
+    }
+  }
+
+  if (!backPanel) {
+    // Derive color-matched equalized swatch from the lower-center torso core (avoids mirroring chest logos)
+    const swatchRect = fallbackCropRect ?? { x: 0.28, y: 0.52, w: 0.44, h: 0.34 };
+    const swatchPatch = cropRgbaBuffer(frontCore, swatchRect);
+    const tileable = equalizeAndMakeTileableSwatch(swatchPatch);
+    backPanel = tileRgbaBuffer(tileable, panelSize, panelSize, 2, 2);
+  }
+
+  const atlas = compositeFrontBackAtlas(frontCore, backPanel, panelSize, panelSize);
+  return { ok: true, atlas, usedBackImage };
 }
 
 /**
  * Resolves the tiered smart texture pipeline for a garment:
- *   - Default: high-pass equalized `tiled_swatch` + PBR fabric finish
- *   - Opt-in: Sobel-guarded torso-core `flat_lay_projected` (falls back to tiled_swatch/solid_pbr on sanity failure)
+ *   - Default: high-pass equalized `tiled_swatch` + PBR fabric finish (with chest graphic decal compositing when applicable)
+ *   - Opt-in: Sobel-guarded front+back torso-core `flat_lay_projected` atlas (falls back to tiled_swatch/solid_pbr on sanity failure)
  *   - Fallback: `solid_pbr` with exact color + weave bump map
  */
 export async function buildGarmentMaterials(
@@ -217,19 +298,14 @@ export async function buildGarmentMaterials(
   let fallbackNote: string | undefined;
 
   if (t.mode === 'flat_lay_projected') {
-    const seg = segmentFlatLayGarment(rgba);
-    if (seg.passedSanityCheck) {
-      const dilated = dilateMaskedEdges(rgba, seg.mask, 10);
-      const coreCrop = cropRgbaBuffer(dilated, {
-        x: seg.torsoCoreRect.x / rgba.width,
-        y: seg.torsoCoreRect.y / rgba.height,
-        w: seg.torsoCoreRect.w / rgba.width,
-        h: seg.torsoCoreRect.h / rgba.height,
-      });
-      finalTex = rgbaBufferToThreeTexture(coreCrop, false);
+    const backBlobRecord = t.backImageBlobKey ? await getBlob(t.backImageBlobKey) : undefined;
+    const backRgba = backBlobRecord ? await blobToRgbaBuffer(backBlobRecord.blob, 512) : null;
+    const atlasResult = buildFlatLayFrontBackAtlas(rgba, backRgba, t.cropRect, 256);
+    if (atlasResult.ok) {
+      finalTex = rgbaBufferToThreeTexture(atlasResult.atlas, false);
     } else {
       effectiveMode = 'tiled_swatch';
-      fallbackNote = seg.failureReason;
+      fallbackNote = atlasResult.failureReason;
     }
   }
 
@@ -237,7 +313,26 @@ export async function buildGarmentMaterials(
     const cropRect = t.cropRect ?? { x: 0.34, y: 0.34, w: 0.32, h: 0.32 };
     const patch = cropRgbaBuffer(rgba, cropRect);
     const tileable = equalizeAndMakeTileableSwatch(patch);
-    finalTex = rgbaBufferToThreeTexture(tileable, true);
+
+    if (t.patternType === 'graphic' && (t.decalCropRect || t.decalBlobKey)) {
+      let decalSource: RgbaImageBuffer | null = rgba;
+      if (t.decalBlobKey && t.decalBlobKey !== blobKey) {
+        const decalBlobRecord = await getBlob(t.decalBlobKey);
+        decalSource = decalBlobRecord ? await blobToRgbaBuffer(decalBlobRecord.blob, 512) : rgba;
+      }
+      const decalPatch =
+        decalSource && t.decalCropRect
+          ? cropRgbaBuffer(decalSource, t.decalCropRect)
+          : decalSource;
+      if (decalPatch) {
+        const decalAtlas = compositeChestGraphicDecalAtlas(tileable, decalPatch);
+        finalTex = rgbaBufferToThreeTexture(decalAtlas, false);
+      }
+    }
+
+    if (!finalTex) {
+      finalTex = rgbaBufferToThreeTexture(tileable, true);
+    }
   }
 
   if (!finalTex) {
