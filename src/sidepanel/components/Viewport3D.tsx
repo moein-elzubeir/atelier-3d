@@ -204,7 +204,7 @@ export function Viewport3D() {
         <Canvas
           shadows
           dpr={[1, 2]}
-          camera={{ position: [0, 1.08, 2.35], fov: 36, near: 0.05, far: 25 }}
+          camera={{ position: [0, 0.96, 3.15], fov: 35, near: 0.05, far: 25 }}
           onCreated={({ gl }) => {
             gl.domElement.addEventListener('webglcontextlost', (e) => {
               e.preventDefault();
@@ -262,10 +262,10 @@ export function Viewport3D() {
 
           <OrbitControls
             ref={controlsRef}
-            target={[0, 0.96, 0]}
+            target={[0, 0.9, 0]}
             enablePan={false}
-            minDistance={0.9}
-            maxDistance={3.6}
+            minDistance={1.0}
+            maxDistance={4.2}
             minPolarAngle={Math.PI * 0.14}
             maxPolarAngle={Math.PI * 0.52}
           />

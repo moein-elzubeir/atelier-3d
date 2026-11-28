@@ -291,8 +291,8 @@ export function buildLimbTube(params: {
       const b = (i + 1) * rowLen + s;
       const c = (i + 1) * rowLen + (s + 1);
       const d = i * rowLen + (s + 1);
-      indices.push(a, b, d);
-      indices.push(b, c, d);
+      indices.push(a, d, b);
+      indices.push(b, d, c);
     }
   }
 
@@ -303,7 +303,7 @@ export function buildLimbTube(params: {
     positions.push(center.x, center.y, center.z);
     uvs.push(0.5, 0);
     for (let s = 0; s < segs; s++) {
-      indices.push(cIdx, s + 1, s);
+      indices.push(cIdx, s, s + 1);
     }
   }
 
@@ -315,7 +315,7 @@ export function buildLimbTube(params: {
     positions.push(center.x, center.y, center.z);
     uvs.push(0.5, 1);
     for (let s = 0; s < segs; s++) {
-      indices.push(cIdx, base + s, base + s + 1);
+      indices.push(cIdx, base + s + 1, base + s);
     }
   }
 
@@ -351,14 +351,17 @@ export function buildYSaddleLowerBody(params: {
   capLegs?: boolean;
 }): THREE.BufferGeometry {
   const segs = Math.max(16, params.radialSegments ?? 24);
+  // Keep trouser legs centered on the anatomical leg axis while allowing subtle outward expansion
   const clampedLegOffsetX = Math.max(
     params.minLegCenterOffsetX,
-    params.thighRadiusM + 0.004,
-    params.hipRx * 0.45,
+    Math.min(params.minLegCenterOffsetX + 0.012, params.hipRx * 0.48),
   );
+  // Cap inner thigh radius near x=0 via mild horizontal flattening if ultra-wide legs would overlap
+  const maxInnerHalf = Math.max(0.055, clampedLegOffsetX - 0.002);
+  const legInnerClamp = (r: number) => Math.min(r, maxInnerHalf);
   // Guarantee pelvis width comfortably encloses both leg tubes at the Y-saddle junction
-  const saddleRx = Math.max(params.hipRx * 0.94, clampedLegOffsetX + params.thighRadiusM * 0.96);
-  const saddleRz = Math.max(params.hipRz * 0.92, params.thighRadiusM * 0.98);
+  const saddleRx = Math.max(params.hipRx * 0.94, clampedLegOffsetX + params.thighRadiusM * 0.92);
+  const saddleRz = Math.max(params.hipRz * 0.92, params.thighRadiusM * 0.96);
   const hipRx = Math.max(params.hipRx, saddleRx);
   const hipRz = Math.max(params.hipRz, saddleRz);
 
@@ -368,31 +371,31 @@ export function buildYSaddleLowerBody(params: {
   const makeLegRings = (side: -1 | 1): LoftRing[] => {
     const xC = side * clampedLegOffsetX;
     const rings: LoftRing[] = [
-      { y: params.hemY, rx: params.hemRadiusM, rz: params.hemRadiusM * 0.96, xOffset: xC, v: 0 },
+      { y: params.hemY, rx: legInnerClamp(params.hemRadiusM), rz: params.hemRadiusM * 0.96, xOffset: xC, v: 0 },
     ];
     if (hasKnee) {
       const vKnee = (params.kneeY - params.hemY) / legSpan;
       rings.push({
         y: params.kneeY,
-        rx: params.kneeRadiusM,
+        rx: legInnerClamp(params.kneeRadiusM),
         rz: params.kneeRadiusM * 0.96,
-        xOffset: xC * 0.98,
+        xOffset: xC,
         v: vKnee * 0.72,
       });
     }
     const midY = params.crotchY - legSpan * 0.16;
     rings.push({
       y: midY,
-      rx: params.thighRadiusM * 0.96,
+      rx: legInnerClamp(params.thighRadiusM * 0.96),
       rz: params.thighRadiusM * 0.95,
-      xOffset: xC * 0.98,
+      xOffset: xC,
       v: 0.65,
     });
     rings.push({
       y: params.crotchY + 0.006,
-      rx: params.thighRadiusM * 0.94,
+      rx: legInnerClamp(params.thighRadiusM * 0.94),
       rz: params.thighRadiusM * 0.94,
-      xOffset: xC * 0.94,
+      xOffset: xC * 0.96,
       v: 0.72,
     });
     return rings;
