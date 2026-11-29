@@ -8,6 +8,7 @@ import {
   compositeFrontBackAtlas,
   cropRgbaBuffer,
   equalizeAndMakeTileableSwatch,
+  findCleanFabricSwatch,
   tileRgbaBuffer,
   type RgbaImageBuffer,
 } from './swatchExtractor';
@@ -252,9 +253,24 @@ export async function buildGarmentMaterials(
   const t = item.texture;
   const liningMaterial = createLiningMaterial(t.liningHex, t.primaryHex);
 
+  const loadPhotoRgba = async (key: string | undefined): Promise<RgbaImageBuffer | null> => {
+    if (!key) return null;
+    const rec = await getBlob(key);
+    return rec ? blobToRgbaBuffer(rec.blob, 512) : null;
+  };
+
   if (t.mode === 'solid_pbr') {
+    let resolvedHex = t.primaryHex;
+    // If the LLM fell back to neutral #444444 on a captured item, refine color from clean garment patch
+    if (resolvedHex.toLowerCase() === '#444444' && (t.swatchBlobKey ?? t.frontImageBlobKey)) {
+      const rgba = await loadPhotoRgba(t.swatchBlobKey ?? t.frontImageBlobKey);
+      if (rgba) {
+        const swatch = findCleanFabricSwatch(rgba, item.category, t.cropRect);
+        if (swatch.clean) resolvedHex = swatch.sampledHex;
+      }
+    }
     return {
-      outerMaterial: createFabricMaterial({ fabric: t.fabric, primaryHex: t.primaryHex }),
+      outerMaterial: createFabricMaterial({ fabric: t.fabric, primaryHex: resolvedHex }),
       liningMaterial,
       cacheKey: null,
       effectiveMode: 'solid_pbr',
@@ -281,8 +297,7 @@ export async function buildGarmentMaterials(
       ? (t.frontImageBlobKey ?? t.swatchBlobKey)
       : (t.swatchBlobKey ?? t.frontImageBlobKey);
 
-  const blobRecord = blobKey ? await getBlob(blobKey) : undefined;
-  const rgba = blobRecord ? await blobToRgbaBuffer(blobRecord.blob, 512) : null;
+  const rgba = await loadPhotoRgba(blobKey);
 
   if (!rgba) {
     return {
@@ -296,48 +311,71 @@ export async function buildGarmentMaterials(
   let finalTex: THREE.Texture | null = null;
   let effectiveMode: 'tiled_swatch' | 'flat_lay_projected' | 'solid_pbr' = t.mode;
   let fallbackNote: string | undefined;
+  let resolvedSolidHex = t.primaryHex;
 
   if (t.mode === 'flat_lay_projected') {
-    const backBlobRecord = t.backImageBlobKey ? await getBlob(t.backImageBlobKey) : undefined;
-    const backRgba = backBlobRecord ? await blobToRgbaBuffer(backBlobRecord.blob, 512) : null;
-    const atlasResult = buildFlatLayFrontBackAtlas(rgba, backRgba, t.cropRect, 256);
-    if (atlasResult.ok) {
-      finalTex = rgbaBufferToThreeTexture(atlasResult.atlas, false);
-    } else {
+    if (item.category === 'bottom' || item.category === 'footwear') {
       effectiveMode = 'tiled_swatch';
-      fallbackNote = atlasResult.failureReason;
+      fallbackNote = 'Flat-lay projection skipped for bottoms/footwear';
+    } else {
+      const backRgba = await loadPhotoRgba(t.backImageBlobKey);
+      const atlasResult = buildFlatLayFrontBackAtlas(rgba, backRgba, t.cropRect, 256);
+      if (atlasResult.ok) {
+        finalTex = rgbaBufferToThreeTexture(atlasResult.atlas, false);
+      } else {
+        effectiveMode = 'tiled_swatch';
+        fallbackNote = atlasResult.failureReason;
+      }
     }
   }
 
   if (!finalTex && effectiveMode === 'tiled_swatch') {
-    const cropRect = t.cropRect ?? { x: 0.34, y: 0.34, w: 0.32, h: 0.32 };
-    const patch = cropRgbaBuffer(rgba, cropRect);
-    const tileable = equalizeAndMakeTileableSwatch(patch);
-
-    if (t.patternType === 'graphic' && (t.decalCropRect || t.decalBlobKey)) {
-      let decalSource: RgbaImageBuffer | null = rgba;
-      if (t.decalBlobKey && t.decalBlobKey !== blobKey) {
-        const decalBlobRecord = await getBlob(t.decalBlobKey);
-        decalSource = decalBlobRecord ? await blobToRgbaBuffer(decalBlobRecord.blob, 512) : rgba;
-      }
-      const decalPatch =
-        decalSource && t.decalCropRect
-          ? cropRgbaBuffer(decalSource, t.decalCropRect)
-          : decalSource;
-      if (decalPatch) {
-        const decalAtlas = compositeChestGraphicDecalAtlas(tileable, decalPatch);
-        finalTex = rgbaBufferToThreeTexture(decalAtlas, false);
-      }
+    const swatchCheck = findCleanFabricSwatch(rgba, item.category, t.cropRect);
+    if (swatchCheck.clean && t.primaryHex.toLowerCase() === '#444444') {
+      resolvedSolidHex = swatchCheck.sampledHex;
     }
 
-    if (!finalTex) {
-      finalTex = rgbaBufferToThreeTexture(tileable, true);
+    // For auto-captured solid garments OR contaminated on-model crops (backdrop/skin/multi-garment),
+    // render crisp procedural PBR fabric tinted to the exact garment color instead of smearing the photo.
+    const preferSolidPbr =
+      !swatchCheck.clean || (t.patternType === 'solid' && !t.cropRect);
+
+    if (preferSolidPbr) {
+      effectiveMode = 'solid_pbr';
+      if (swatchCheck.clean) {
+        resolvedSolidHex = swatchCheck.sampledHex;
+      }
+      fallbackNote = swatchCheck.clean
+        ? 'Rendered solid garment with sampled PBR fabric weave'
+        : 'Photo crop contained studio backdrop or model skin; rendered clean PBR fabric';
+    } else {
+      const patch = cropRgbaBuffer(rgba, swatchCheck.rect);
+      const tileable = equalizeAndMakeTileableSwatch(patch);
+
+      if (t.patternType === 'graphic' && (t.decalCropRect || t.decalBlobKey)) {
+        let decalSource: RgbaImageBuffer | null = rgba;
+        if (t.decalBlobKey && t.decalBlobKey !== blobKey) {
+          decalSource = (await loadPhotoRgba(t.decalBlobKey)) ?? rgba;
+        }
+        const decalPatch =
+          decalSource && t.decalCropRect
+            ? cropRgbaBuffer(decalSource, t.decalCropRect)
+            : decalSource;
+        if (decalPatch) {
+          const decalAtlas = compositeChestGraphicDecalAtlas(tileable, decalPatch);
+          finalTex = rgbaBufferToThreeTexture(decalAtlas, false);
+        }
+      }
+
+      if (!finalTex) {
+        finalTex = rgbaBufferToThreeTexture(tileable, true);
+      }
     }
   }
 
   if (!finalTex) {
     return {
-      outerMaterial: createFabricMaterial({ fabric: t.fabric, primaryHex: t.primaryHex }),
+      outerMaterial: createFabricMaterial({ fabric: t.fabric, primaryHex: resolvedSolidHex }),
       liningMaterial,
       cacheKey: null,
       effectiveMode: 'solid_pbr',
@@ -349,7 +387,7 @@ export async function buildGarmentMaterials(
   return {
     outerMaterial: createFabricMaterial({
       fabric: t.fabric,
-      primaryHex: t.primaryHex,
+      primaryHex: resolvedSolidHex,
       map: finalTex,
     }),
     liningMaterial,

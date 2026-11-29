@@ -17,7 +17,7 @@ export function buildBottomMesh(
   _layerContext: LayerContext,
 ): GarmentMeshOutput {
   const gp = fit.geometryParams;
-  const clearanceM = 0.0055;
+  const clearanceM = 0.0085;
   const { waistbandY, waistRx, waistRz } = computeBottomWaistbandEnvelope(body, fit);
 
   const bodyAtHip = body.sampleTorsoAtY(body.hipY);

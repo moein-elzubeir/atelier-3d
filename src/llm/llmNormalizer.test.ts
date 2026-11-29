@@ -348,4 +348,36 @@ describe('LLM normalizer and provider adapters', () => {
       }),
     ).rejects.toThrow(/timed out/i);
   });
+
+  it('overrides misclassified local LLM category using unambiguous product title and uses solid_pbr for solid items', () => {
+    const raw: RawGarmentExtraction = {
+      brand: 'COS',
+      title: 'KNITTED COTTON CREW-NECK SWEATER',
+      category: 'bottom',
+      subType: 'shorts',
+      fitIntent: 'regular',
+      fabric: 'knit',
+      primaryHex: '#252b34',
+      patternType: 'solid',
+      bestFlatLayImageIndex: 0,
+      bestSwatchImageIndex: 0,
+      measurementSource: 'fit_intent_default',
+      detectedUnit: 'cm',
+      widthMeasurementMode: 'full_circumference',
+      sleeveMeasureStyle: 'seam_to_cuff',
+      sizes: [{ sizeLabel: 'M' }],
+    };
+
+    const item = buildGarmentItemFromExtraction({
+      id: 'g-cos-knit',
+      sourceUrl: 'https://www.cos.com/en/product',
+      raw,
+      blobKeys: ['blob-0'],
+    });
+    expect(item.category).toBe('top');
+    expect(item.subType).toBe('sweater');
+    expect(item.neckline).toBe('crew');
+    expect(item.texture.mode).toBe('solid_pbr');
+    expect(item.texture.swatchBlobKey).toBe('blob-0');
+  });
 });

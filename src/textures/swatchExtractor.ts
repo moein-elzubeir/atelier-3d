@@ -295,3 +295,211 @@ export function compositeChestGraphicDecalAtlas(
 
   return base;
 }
+
+export interface CleanSwatchResult {
+  clean: boolean;
+  rect: { x: number; y: number; w: number; h: number };
+  sampledHex: string;
+  bgFraction: number;
+  maxQuadDiff: number;
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return `#${[clamp(r), clamp(g), clamp(b)].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function estimateBorderBackgroundRgb(img: RgbaImageBuffer): [number, number, number] {
+  const { width, height, data } = img;
+  const rs: number[] = [];
+  const gs: number[] = [];
+  const bs: number[] = [];
+  const stepX = Math.max(1, Math.floor(width / 24));
+  const stepY = Math.max(1, Math.floor(height / 24));
+
+  const sample = (x: number, y: number) => {
+    const o = (y * width + x) * 4;
+    rs.push(data[o]!);
+    gs.push(data[o + 1]!);
+    bs.push(data[o + 2]!);
+  };
+
+  for (let x = 0; x < width; x += stepX) {
+    sample(x, 0);
+    sample(x, height - 1);
+  }
+  for (let y = 0; y < height; y += stepY) {
+    sample(0, y);
+    sample(width - 1, y);
+  }
+
+  const median = (arr: number[]) => {
+    arr.sort((a, b) => a - b);
+    return arr[Math.floor(arr.length / 2)] ?? 245;
+  };
+  return [median(rs), median(gs), median(bs)];
+}
+
+function evaluatePatch(
+  img: RgbaImageBuffer,
+  rect: { x: number; y: number; w: number; h: number },
+  bg: [number, number, number],
+): { bgFraction: number; maxQuadDiff: number; meanRgb: [number, number, number]; skinFraction: number } {
+  const { width, height, data } = img;
+  const x0 = Math.max(0, Math.min(width - 4, Math.floor(rect.x * width)));
+  const y0 = Math.max(0, Math.min(height - 4, Math.floor(rect.y * height)));
+  const pw = Math.max(4, Math.min(width - x0, Math.floor(rect.w * width)));
+  const ph = Math.max(4, Math.min(height - y0, Math.floor(rect.h * height)));
+  const midX = x0 + Math.floor(pw / 2);
+  const midY = y0 + Math.floor(ph / 2);
+
+  const quadSum = [
+    [0, 0, 0, 0],
+    [0, 0, 0, 0],
+    [0, 0, 0, 0],
+    [0, 0, 0, 0],
+  ];
+  let total = 0;
+  let bgCount = 0;
+  let skinCount = 0;
+  let fgR = 0;
+  let fgG = 0;
+  let fgB = 0;
+  let fgCount = 0;
+
+  const step = Math.max(1, Math.floor(Math.min(pw, ph) / 14));
+  for (let y = y0; y < y0 + ph; y += step) {
+    for (let x = x0; x < x0 + pw; x += step) {
+      const o = (y * width + x) * 4;
+      const r = data[o]!;
+      const g = data[o + 1]!;
+      const b = data[o + 2]!;
+      total++;
+
+      const distBg = Math.hypot(r - bg[0], g - bg[1], b - bg[2]);
+      if (distBg < 34) {
+        bgCount++;
+      } else {
+        fgR += r;
+        fgG += g;
+        fgB += b;
+        fgCount++;
+      }
+
+      // Standard YCbCr human skin-tone detector to avoid sampling faces/hands/legs
+      const yLuma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+      const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+      if (yLuma > 68 && cb >= 78 && cb <= 125 && cr >= 134 && cr <= 172 && r > g && g > b) {
+        skinCount++;
+      }
+
+      const q = (y >= midY ? 2 : 0) + (x >= midX ? 1 : 0);
+      quadSum[q]![0]! += r;
+      quadSum[q]![1]! += g;
+      quadSum[q]![2]! += b;
+      quadSum[q]![3]! += 1;
+    }
+  }
+
+  const quadMeans: Array<[number, number, number]> = quadSum
+    .filter((q) => q[3]! > 0)
+    .map((q) => [q[0]! / q[3]!, q[1]! / q[3]!, q[2]! / q[3]!]);
+
+  let maxQuadDiff = 0;
+  for (let i = 0; i < quadMeans.length; i++) {
+    for (let j = i + 1; j < quadMeans.length; j++) {
+      const a = quadMeans[i]!;
+      const b = quadMeans[j]!;
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      if (d > maxQuadDiff) maxQuadDiff = d;
+    }
+  }
+
+  const denom = Math.max(1, total);
+  const meanRgb: [number, number, number] =
+    fgCount > 0
+      ? [fgR / fgCount, fgG / fgCount, fgB / fgCount]
+      : quadMeans[0] ?? [100, 100, 100];
+
+  return {
+    bgFraction: bgCount / denom,
+    maxQuadDiff,
+    meanRgb,
+    skinFraction: skinCount / denom,
+  };
+}
+
+/**
+ * Finds the cleanest pure-fabric patch inside the garment's expected anatomical zone
+ * on an e-commerce photo, rejecting studio backdrop, faces/skin, and multi-garment borders.
+ */
+export function findCleanFabricSwatch(
+  source: RgbaImageBuffer,
+  category: 'top' | 'bottom' | 'dress' | 'outerwear' | 'footwear',
+  preferredRect?: { x: number; y: number; w: number; h: number },
+): CleanSwatchResult {
+  const bg = estimateBorderBackgroundRgb(source);
+
+  const scoreOf = (ev: ReturnType<typeof evaluatePatch>) =>
+    ev.bgFraction * 260 + ev.skinFraction * 180 + ev.maxQuadDiff;
+
+  // If caller provided a tight swatch box and it passes cleanliness gates, honor it
+  if (preferredRect && preferredRect.w <= 0.5 && preferredRect.h <= 0.5) {
+    const ev = evaluatePatch(source, preferredRect, bg);
+    if (ev.bgFraction < 0.14 && ev.skinFraction < 0.25 && ev.maxQuadDiff < 52) {
+      return {
+        clean: true,
+        rect: preferredRect,
+        sampledHex: rgbToHex(ev.meanRgb[0], ev.meanRgb[1], ev.meanRgb[2]),
+        bgFraction: ev.bgFraction,
+        maxQuadDiff: ev.maxQuadDiff,
+      };
+    }
+  }
+
+  // Category-specific anatomical search bands on standing editorial / studio product photos
+  const band =
+    category === 'bottom'
+      ? { minX: 0.3, maxX: 0.7, minY: 0.54, maxY: 0.82 }
+      : category === 'footwear'
+        ? { minX: 0.26, maxX: 0.74, minY: 0.74, maxY: 0.94 }
+        : category === 'dress'
+          ? { minX: 0.32, maxX: 0.68, minY: 0.34, maxY: 0.72 }
+          : { minX: 0.32, maxX: 0.68, minY: 0.26, maxY: 0.54 };
+
+  const patchW = 0.14;
+  const patchH = 0.14;
+  let bestRect = {
+    x: (band.minX + band.maxX - patchW) * 0.5,
+    y: (band.minY + band.maxY - patchH) * 0.5,
+    w: patchW,
+    h: patchH,
+  };
+  let bestEval = evaluatePatch(source, bestRect, bg);
+  let bestScore = scoreOf(bestEval);
+
+  for (let y = band.minY; y <= band.maxY - patchH + 0.001; y += 0.05) {
+    for (let x = band.minX; x <= band.maxX - patchW + 0.001; x += 0.05) {
+      const rect = { x, y, w: patchW, h: patchH };
+      const ev = evaluatePatch(source, rect, bg);
+      const sc = scoreOf(ev);
+      if (sc < bestScore) {
+        bestScore = sc;
+        bestRect = rect;
+        bestEval = ev;
+      }
+    }
+  }
+
+  const clean =
+    bestEval.bgFraction < 0.15 && bestEval.skinFraction < 0.3 && bestEval.maxQuadDiff < 52;
+
+  return {
+    clean,
+    rect: bestRect,
+    sampledHex: rgbToHex(bestEval.meanRgb[0], bestEval.meanRgb[1], bestEval.meanRgb[2]),
+    bgFraction: bestEval.bgFraction,
+    maxQuadDiff: bestEval.maxQuadDiff,
+  };
+}
