@@ -30,7 +30,12 @@ import {
   isCaptureInFlight,
   setCaptureJobState,
 } from '@/storage/jobState';
-import { getActiveApiKey, getActiveModel, loadSettings } from '@/storage/settings';
+import {
+  getActiveApiKey,
+  getActiveModel,
+  loadSettings,
+  requiresApiKey,
+} from '@/storage/settings';
 import { isSafeHttpUrl } from '@/types/domain';
 
 chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {
@@ -87,7 +92,7 @@ async function handleCaptureActiveTab(
 
   const settings = await loadSettings();
   const apiKey = getActiveApiKey(settings);
-  if (!apiKey) {
+  if (requiresApiKey(settings.provider) && !apiKey) {
     return {
       ok: false,
       error: `Add your ${settings.provider.toUpperCase()} API key in Settings before capturing.`,
@@ -144,7 +149,12 @@ async function handleCaptureActiveTab(
 
     const prompt = buildGarmentExtractionPrompt(snapshot, preparedImages.length);
     const extracted = await runGarmentExtraction(
-      { provider: settings.provider, model, apiKey },
+      {
+        provider: settings.provider,
+        model,
+        apiKey,
+        baseUrl: settings.localBaseUrl,
+      },
       prompt,
       preparedImages.map((img) => ({
         mimeType: 'image/jpeg',
@@ -239,7 +249,7 @@ async function handleSnapSizeGuide(
 
   const settings = await loadSettings();
   const apiKey = getActiveApiKey(settings);
-  if (!apiKey) {
+  if (requiresApiKey(settings.provider) && !apiKey) {
     return {
       ok: false,
       error: `Add your ${settings.provider.toUpperCase()} API key in Settings first.`,
@@ -288,7 +298,12 @@ async function handleSnapSizeGuide(
       : [];
     const prompt = buildSizeGuidePrompt(garment.title, modals);
     const rawSizes = await runSizeGuideExtraction(
-      { provider: settings.provider, model, apiKey },
+      {
+        provider: settings.provider,
+        model,
+        apiKey,
+        baseUrl: settings.localBaseUrl,
+      },
       prompt,
       images,
     );
@@ -350,6 +365,7 @@ async function handleTestLlm(
       provider: req.provider,
       model: req.model,
       apiKey: req.apiKey,
+      baseUrl: req.baseUrl,
     });
     return { ok: true, latencyMs: res.latencyMs, model: res.model };
   } catch (err) {

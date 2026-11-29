@@ -18,6 +18,7 @@ export type ExtensionRequest =
       provider: LlmProviderId;
       model: string;
       apiKey: string;
+      baseUrl?: string;
     };
 
 export type CaptureTabResponse =
