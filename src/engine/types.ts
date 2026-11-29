@@ -1,0 +1,84 @@
+import type * as THREE from 'three';
+import type { ParametricFitSolution } from '@/fit/fitEngine';
+import type { GarmentCategory, GarmentItem, GarmentSubType } from '@/types/domain';
+
+export interface CrossSection {
+  y: number;
+  rx: number;
+  rz: number;
+  zOffset?: number;
+}
+
+export interface ArmAxis {
+  side: -1 | 1;
+  shoulderOrigin: [number, number, number];
+  direction: [number, number, number]; // unit vector pointing down & outward in A-pose
+  lengthM: number;
+  bicepRadiusM: number;
+  elbowRadiusM: number;
+  wristRadiusM: number;
+}
+
+export interface BodyLandmarks {
+  heelElevationM: number;
+  floorY: number;
+  ankleY: number;
+  calfY: number;
+  kneeY: number;
+  midThighY: number;
+  crotchY: number;
+  hipY: number;
+  highHipY: number;
+  waistY: number;
+  underbustY: number;
+  chestY: number;
+  armpitY: number;
+  shoulderY: number;
+  neckBaseY: number;
+  headCenterY: number;
+  headRadiusM: number;
+  shoulderHalfWidthM: number;
+  torsoRings: CrossSection[];
+  legCenterOffsetXM: number;
+  thighRadiusM: number;
+  kneeRadiusM: number;
+  calfRadiusM: number;
+  ankleRadiusM: number;
+  leftArm: ArmAxis;
+  rightArm: ArmAxis;
+  sampleTorsoAtY: (y: number) => CrossSection;
+}
+
+export interface LayerContext {
+  layerIndex: number; // 0 = base (top/bottom/dress), 1 = outerwear
+  tucked: boolean;
+  openFront: boolean;
+  activeBottomWaistbandY?: number;
+  activeBottomWaistRx?: number;
+  activeBottomWaistRz?: number;
+  underLayerTorsoAtY?: (y: number) => { rx: number; rz: number };
+  underLayerArmRadiusM?: number;
+  heelElevationM: number;
+}
+
+export interface GarmentMeshOutput {
+  geometry: THREE.BufferGeometry;
+  uvLayout: 'front_back_atlas' | 'cylindrical_tile';
+  hasDualShellLining: boolean;
+  renderEnvelopeAtY?: (y: number) => { rx: number; rz: number };
+  renderArmRadiusM?: number;
+  waistbandY?: number;
+  waistbandRx?: number;
+  waistbandRz?: number;
+}
+
+export interface GarmentMeshProvider {
+  id: string;
+  supports(category: GarmentCategory, subType: GarmentSubType): boolean;
+  build(
+    body: BodyLandmarks,
+    fit: ParametricFitSolution,
+    item: GarmentItem,
+    layerContext: LayerContext,
+  ): Promise<GarmentMeshOutput> | GarmentMeshOutput;
+}

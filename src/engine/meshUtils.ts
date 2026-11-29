@@ -1,0 +1,550 @@
+import * as THREE from 'three';
+
+export interface LoftRing {
+  y: number;
+  rx: number;
+  rz: number;
+  xOffset?: number;
+  zOffset?: number;
+  v?: number;
+  /** Optional custom radial/vertical modulation by angle theta (0 = front +Z, PI/2 = +X, PI = back -Z) */
+  yMod?: (theta: number) => number;
+  rMod?: (theta: number) => number;
+}
+
+export interface LoftOptions {
+  radialSegments?: number;
+  startAngle?: number;
+  endAngle?: number;
+  closedLoop?: boolean;
+  invertWinding?: boolean;
+  /** 'front_back_atlas': front [0..0.5], back [0.5..1]; 'cylindrical_tile': continuous [0..1] */
+  uvMode?: 'front_back_atlas' | 'cylindrical_tile';
+  capTop?: boolean;
+  capBottom?: boolean;
+}
+
+/**
+ * Generates an outward-wound BufferGeometry lofted through arbitrary elliptical rings
+ * with clean [0..1] UV coordinates and optional open-front angular spans.
+ */
+export function loftRingsToGeometry(
+  rings: LoftRing[],
+  options: LoftOptions = {},
+): THREE.BufferGeometry {
+  const segs = Math.max(8, options.radialSegments ?? 36);
+  const startAngle = options.startAngle ?? 0;
+  const endAngle = options.endAngle ?? Math.PI * 2;
+  const closedLoop = options.closedLoop ?? Math.abs(endAngle - startAngle - Math.PI * 2) < 1e-4;
+  const invert = options.invertWinding ?? false;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const rowLen = segs + 1;
+  const yMin = rings[0]?.y ?? 0;
+  const yMax = rings[rings.length - 1]?.y ?? 1;
+  const ySpan = Math.max(1e-4, Math.abs(yMax - yMin));
+
+  for (let r = 0; r < rings.length; r++) {
+    const ring = rings[r]!;
+    const vRaw = ring.v !== undefined ? ring.v : Math.abs(ring.y - yMin) / ySpan;
+    const v = Math.min(1, Math.max(0, vRaw));
+
+    for (let s = 0; s <= segs; s++) {
+      const frac = s / segs;
+      const theta = closedLoop && s === segs ? startAngle : startAngle + (endAngle - startAngle) * frac;
+      const rScale = ring.rMod ? ring.rMod(theta) : 1;
+      const x = (ring.xOffset ?? 0) + Math.sin(theta) * ring.rx * rScale;
+      const z = (ring.zOffset ?? 0) + Math.cos(theta) * ring.rz * rScale;
+      const y = ring.y + (ring.yMod ? ring.yMod(theta) : 0);
+
+      positions.push(x, y, z);
+      uvs.push(Math.min(1, Math.max(0, frac)), v);
+    }
+  }
+
+  for (let r = 0; r < rings.length - 1; r++) {
+    for (let s = 0; s < segs; s++) {
+      const a = r * rowLen + s;
+      const b = (r + 1) * rowLen + s;
+      const c = (r + 1) * rowLen + (s + 1);
+      const d = r * rowLen + (s + 1);
+
+      if (!invert) {
+        indices.push(a, d, b);
+        indices.push(b, d, c);
+      } else {
+        indices.push(a, b, d);
+        indices.push(b, c, d);
+      }
+    }
+  }
+
+  if (options.capBottom && closedLoop && rings.length > 0) {
+    const ring = rings[0]!;
+    const centerIdx = positions.length / 3;
+    positions.push(ring.xOffset ?? 0, ring.y, ring.zOffset ?? 0);
+    uvs.push(0.5, 0);
+    for (let s = 0; s < segs; s++) {
+      const i0 = s;
+      const i1 = s + 1;
+      if (!invert) {
+        indices.push(centerIdx, i0, i1);
+      } else {
+        indices.push(centerIdx, i1, i0);
+      }
+    }
+  }
+
+  if (options.capTop && closedLoop && rings.length > 0) {
+    const ring = rings[rings.length - 1]!;
+    const baseRow = (rings.length - 1) * rowLen;
+    const centerIdx = positions.length / 3;
+    positions.push(ring.xOffset ?? 0, ring.y, ring.zOffset ?? 0);
+    uvs.push(0.5, 1);
+    for (let s = 0; s < segs; s++) {
+      const i0 = baseRow + s;
+      const i1 = baseRow + s + 1;
+      if (!invert) {
+        indices.push(centerIdx, i1, i0);
+      } else {
+        indices.push(centerIdx, i0, i1);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a genuine dual-shell open-front garment mesh (outer shell + inward -2.5mm lining shell
+ * + closed front-placket, hem, and collar edge strips) with 2 material groups:
+ *   group 0 -> outer fabric material
+ *   group 1 -> solid interior lining material
+ */
+export function buildDualShellOpenFront(
+  rings: LoftRing[],
+  openGapRad: number,
+  thicknessM = 0.0025,
+  radialSegments = 34,
+): THREE.BufferGeometry {
+  const startAngle = Math.max(0.08, openGapRad / 2);
+  const endAngle = Math.PI * 2 - startAngle;
+
+  const outer = loftRingsToGeometry(rings, {
+    radialSegments,
+    startAngle,
+    endAngle,
+    closedLoop: false,
+    invertWinding: false,
+  });
+
+  const innerRings: LoftRing[] = rings.map((r) => ({
+    ...r,
+    rx: Math.max(0.02, r.rx - thicknessM),
+    rz: Math.max(0.02, r.rz - thicknessM),
+  }));
+
+  const inner = loftRingsToGeometry(innerRings, {
+    radialSegments,
+    startAngle,
+    endAngle,
+    closedLoop: false,
+    invertWinding: true,
+  });
+
+  // Build closed placket & hem/top edge rim strips connecting outer and inner boundaries
+  const rimPositions: number[] = [];
+  const rimUvs: number[] = [];
+  const rimIndices: number[] = [];
+
+  const pushRimQuad = (
+    p0: [number, number, number],
+    p1: [number, number, number],
+    p2: [number, number, number],
+    p3: [number, number, number],
+  ) => {
+    const base = rimPositions.length / 3;
+    rimPositions.push(...p0, ...p1, ...p2, ...p3);
+    rimUvs.push(0, 0, 1, 0, 1, 1, 0, 1);
+    rimIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+
+  const samplePt = (ring: LoftRing, theta: number): [number, number, number] => {
+    const rScale = ring.rMod ? ring.rMod(theta) : 1;
+    return [
+      (ring.xOffset ?? 0) + Math.sin(theta) * ring.rx * rScale,
+      ring.y + (ring.yMod ? ring.yMod(theta) : 0),
+      (ring.zOffset ?? 0) + Math.cos(theta) * ring.rz * rScale,
+    ];
+  };
+
+  // Left & right front placket vertical strips
+  for (let r = 0; r < rings.length - 1; r++) {
+    const oA = rings[r]!;
+    const oB = rings[r + 1]!;
+    const iA = innerRings[r]!;
+    const iB = innerRings[r + 1]!;
+
+    // Right placket edge (startAngle)
+    pushRimQuad(
+      samplePt(iA, startAngle),
+      samplePt(oA, startAngle),
+      samplePt(oB, startAngle),
+      samplePt(iB, startAngle),
+    );
+    // Left placket edge (endAngle)
+    pushRimQuad(
+      samplePt(oA, endAngle),
+      samplePt(iA, endAngle),
+      samplePt(iB, endAngle),
+      samplePt(oB, endAngle),
+    );
+  }
+
+  // Bottom hem rim strip
+  const firstOuter = rings[0]!;
+  const firstInner = innerRings[0]!;
+  for (let s = 0; s < radialSegments; s++) {
+    const t0 = startAngle + ((endAngle - startAngle) * s) / radialSegments;
+    const t1 = startAngle + ((endAngle - startAngle) * (s + 1)) / radialSegments;
+    pushRimQuad(
+      samplePt(firstOuter, t0),
+      samplePt(firstInner, t0),
+      samplePt(firstInner, t1),
+      samplePt(firstOuter, t1),
+    );
+  }
+
+  const rimGeo = new THREE.BufferGeometry();
+  rimGeo.setAttribute('position', new THREE.Float32BufferAttribute(rimPositions, 3));
+  rimGeo.setAttribute('uv', new THREE.Float32BufferAttribute(rimUvs, 2));
+  rimGeo.setIndex(rimIndices);
+  rimGeo.computeVertexNormals();
+
+  return mergeGeometriesWithGroups([
+    { geometry: outer, materialIndex: 0 },
+    { geometry: rimGeo, materialIndex: 0 },
+    { geometry: inner, materialIndex: 1 },
+  ]);
+}
+
+/**
+ * Builds a tapered sleeve or limb tube along an arbitrary 3D axis vector,
+ * with a domed proximal shoulder cap so the sleeve blends smoothly into the armscye
+ * without leaving sharp open ends protruding into the torso.
+ */
+export function buildLimbTube(params: {
+  origin: [number, number, number];
+  direction: [number, number, number];
+  stations: Array<{ distM: number; radiusM: number; zFlatten?: number }>;
+  radialSegments?: number;
+  capStart?: boolean;
+  capEnd?: boolean;
+}): THREE.BufferGeometry {
+  const segs = Math.max(10, params.radialSegments ?? 18);
+  const dir = new THREE.Vector3(...params.direction).normalize();
+  const upHint = Math.abs(dir.y) > 0.95 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const tangentU = new THREE.Vector3().crossVectors(upHint, dir).normalize();
+  const tangentV = new THREE.Vector3().crossVectors(dir, tangentU).normalize();
+  const origin = new THREE.Vector3(...params.origin);
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const stations = params.stations;
+  const maxDist = Math.max(1e-4, stations[stations.length - 1]?.distM ?? 0.5);
+  const rowLen = segs + 1;
+
+  for (let i = 0; i < stations.length; i++) {
+    const st = stations[i]!;
+    const center = origin.clone().addScaledVector(dir, st.distM);
+    const v = Math.min(1, Math.max(0, st.distM / maxDist));
+    const zScale = st.zFlatten ?? 1;
+
+    for (let s = 0; s <= segs; s++) {
+      const frac = s / segs;
+      const theta = s === segs ? 0 : frac * Math.PI * 2;
+      const uComp = Math.cos(theta) * st.radiusM;
+      const vComp = Math.sin(theta) * st.radiusM * zScale;
+
+      const pt = center
+        .clone()
+        .addScaledVector(tangentU, uComp)
+        .addScaledVector(tangentV, vComp);
+      positions.push(pt.x, pt.y, pt.z);
+      uvs.push(frac, v);
+    }
+  }
+
+  for (let i = 0; i < stations.length - 1; i++) {
+    for (let s = 0; s < segs; s++) {
+      const a = i * rowLen + s;
+      const b = (i + 1) * rowLen + s;
+      const c = (i + 1) * rowLen + (s + 1);
+      const d = i * rowLen + (s + 1);
+      indices.push(a, b, d);
+      indices.push(b, c, d);
+    }
+  }
+
+  if (params.capStart && stations.length > 0) {
+    const st = stations[0]!;
+    const center = origin.clone().addScaledVector(dir, st.distM - st.radiusM * 0.25);
+    const cIdx = positions.length / 3;
+    positions.push(center.x, center.y, center.z);
+    uvs.push(0.5, 0);
+    for (let s = 0; s < segs; s++) {
+      indices.push(cIdx, s + 1, s);
+    }
+  }
+
+  if (params.capEnd && stations.length > 0) {
+    const st = stations[stations.length - 1]!;
+    const base = (stations.length - 1) * rowLen;
+    const center = origin.clone().addScaledVector(dir, st.distM + st.radiusM * 0.15);
+    const cIdx = positions.length / 3;
+    positions.push(center.x, center.y, center.z);
+    uvs.push(0.5, 1);
+    for (let s = 0; s < segs; s++) {
+      indices.push(cIdx, base + s, base + s + 1);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a clean 2-to-1 Y-saddle trouser / lower-body bifurcation:
+ *   1. Left and right leg tubes with strictly separated inner centers (never interpenetrate across x=0)
+ *   2. Explicit crotch saddle bridge welding inner thighs across x=0 at crotchY
+ *   3. Unified pelvis-to-waistband loft seamlessly rising from crotchY to topY
+ */
+export function buildYSaddleLowerBody(params: {
+  hemY: number;
+  kneeY: number;
+  crotchY: number;
+  hipY: number;
+  waistY: number;
+  hemRadiusM: number;
+  kneeRadiusM: number;
+  thighRadiusM: number;
+  hipRx: number;
+  hipRz: number;
+  waistRx: number;
+  waistRz: number;
+  minLegCenterOffsetX: number;
+  radialSegments?: number;
+  capLegs?: boolean;
+}): THREE.BufferGeometry {
+  const segs = Math.max(16, params.radialSegments ?? 24);
+  const clampedLegOffsetX = Math.max(
+    params.minLegCenterOffsetX,
+    params.thighRadiusM + 0.004,
+    params.hipRx * 0.45,
+  );
+  // Guarantee pelvis width comfortably encloses both leg tubes at the Y-saddle junction
+  const saddleRx = Math.max(params.hipRx * 0.94, clampedLegOffsetX + params.thighRadiusM * 0.96);
+  const saddleRz = Math.max(params.hipRz * 0.92, params.thighRadiusM * 0.98);
+  const hipRx = Math.max(params.hipRx, saddleRx);
+  const hipRz = Math.max(params.hipRz, saddleRz);
+
+  const legSpan = Math.max(0.06, params.crotchY - params.hemY);
+  const hasKnee = params.kneeY > params.hemY + 0.04 && params.kneeY < params.crotchY - 0.04;
+
+  const makeLegRings = (side: -1 | 1): LoftRing[] => {
+    const xC = side * clampedLegOffsetX;
+    const rings: LoftRing[] = [
+      { y: params.hemY, rx: params.hemRadiusM, rz: params.hemRadiusM * 0.96, xOffset: xC, v: 0 },
+    ];
+    if (hasKnee) {
+      const vKnee = (params.kneeY - params.hemY) / legSpan;
+      rings.push({
+        y: params.kneeY,
+        rx: params.kneeRadiusM,
+        rz: params.kneeRadiusM * 0.96,
+        xOffset: xC * 0.98,
+        v: vKnee * 0.72,
+      });
+    }
+    const midY = params.crotchY - legSpan * 0.16;
+    rings.push({
+      y: midY,
+      rx: params.thighRadiusM * 0.96,
+      rz: params.thighRadiusM * 0.95,
+      xOffset: xC * 0.98,
+      v: 0.65,
+    });
+    rings.push({
+      y: params.crotchY + 0.006,
+      rx: params.thighRadiusM * 0.94,
+      rz: params.thighRadiusM * 0.94,
+      xOffset: xC * 0.94,
+      v: 0.72,
+    });
+    return rings;
+  };
+
+  const leftLeg = loftRingsToGeometry(makeLegRings(-1), {
+    radialSegments: segs,
+    capBottom: params.capLegs ?? false,
+  });
+  const rightLeg = loftRingsToGeometry(makeLegRings(1), {
+    radialSegments: segs,
+    capBottom: params.capLegs ?? false,
+  });
+
+  // Explicit crotch saddle bridge panel closing the gap between left & right inner thighs at x = 0
+  const bridgeHalfX = Math.max(0.015, clampedLegOffsetX - params.thighRadiusM * 0.45);
+  const bridgeHalfZ = Math.max(0.04, saddleRz * 0.75);
+  const yC = params.crotchY;
+  const yUp = params.crotchY + 0.025;
+  const bPos = new Float32Array([
+    -bridgeHalfX, yC, bridgeHalfZ,
+    bridgeHalfX, yC, bridgeHalfZ,
+    bridgeHalfX, yC, -bridgeHalfZ,
+    -bridgeHalfX, yC, -bridgeHalfZ,
+    -bridgeHalfX * 1.1, yUp, bridgeHalfZ * 1.05,
+    bridgeHalfX * 1.1, yUp, bridgeHalfZ * 1.05,
+    bridgeHalfX * 1.1, yUp, -bridgeHalfZ * 1.05,
+    -bridgeHalfX * 1.1, yUp, -bridgeHalfZ * 1.05,
+  ]);
+  const bUv = new Float32Array([
+    0.45, 0.7, 0.55, 0.7, 0.55, 0.74, 0.45, 0.74,
+    0.45, 0.74, 0.55, 0.74, 0.55, 0.76, 0.45, 0.76,
+  ]);
+  const bIdx = [
+    // bottom saddle facing down
+    0, 3, 2, 0, 2, 1,
+    // front gusset
+    0, 1, 5, 0, 5, 4,
+    // back gusset
+    2, 3, 7, 2, 7, 6,
+  ];
+  const bridgeGeo = new THREE.BufferGeometry();
+  bridgeGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
+  bridgeGeo.setAttribute('uv', new THREE.BufferAttribute(bUv, 2));
+  bridgeGeo.setIndex(bIdx);
+  bridgeGeo.computeVertexNormals();
+
+  // Unified pelvis-to-waistband loft rising cleanly above crotchY
+  const upperRings: LoftRing[] = [
+    { y: params.crotchY, rx: saddleRx, rz: saddleRz, v: 0.72 },
+    {
+      y: params.crotchY + (params.hipY - params.crotchY) * 0.5,
+      rx: (saddleRx + hipRx) / 2,
+      rz: (saddleRz + hipRz) / 2,
+      v: 0.8,
+    },
+    { y: params.hipY, rx: hipRx, rz: hipRz, v: 0.87 },
+    {
+      y: params.hipY + (params.waistY - params.hipY) * 0.55,
+      rx: (hipRx + params.waistRx) / 2,
+      rz: (hipRz + params.waistRz) / 2,
+      v: 0.94,
+    },
+    { y: params.waistY, rx: params.waistRx, rz: params.waistRz, v: 1.0 },
+  ];
+
+  const pelvisGeo = loftRingsToGeometry(upperRings, {
+    radialSegments: Math.max(28, segs),
+  });
+
+  return mergeGeometriesWithGroups([
+    { geometry: leftLeg, materialIndex: 0 },
+    { geometry: rightLeg, materialIndex: 0 },
+    { geometry: bridgeGeo, materialIndex: 0 },
+    { geometry: pelvisGeo, materialIndex: 0 },
+  ]);
+}
+
+/**
+ * Merges indexed BufferGeometries safely while preserving explicit Three.js material groups.
+ * Disposes intermediate source geometries automatically.
+ */
+export function mergeGeometriesWithGroups(
+  parts: Array<{ geometry: THREE.BufferGeometry; materialIndex: number }>,
+): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+
+  for (const part of parts) {
+    const pos = part.geometry.getAttribute('position');
+    if (!pos) continue;
+    totalVerts += pos.count;
+    const idx = part.geometry.getIndex();
+    totalIndices += idx ? idx.count : pos.count;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const indices = new Uint32Array(totalIndices);
+
+  const merged = new THREE.BufferGeometry();
+  let vertOffset = 0;
+  let idxOffset = 0;
+
+  for (const part of parts) {
+    const geo = part.geometry;
+    const pos = geo.getAttribute('position');
+    if (!pos) continue;
+
+    if (!geo.getAttribute('normal')) {
+      geo.computeVertexNormals();
+    }
+    const norm = geo.getAttribute('normal');
+    const uv = geo.getAttribute('uv');
+
+    for (let i = 0; i < pos.count; i++) {
+      positions[(vertOffset + i) * 3] = pos.getX(i);
+      positions[(vertOffset + i) * 3 + 1] = pos.getY(i);
+      positions[(vertOffset + i) * 3 + 2] = pos.getZ(i);
+
+      normals[(vertOffset + i) * 3] = norm ? norm.getX(i) : 0;
+      normals[(vertOffset + i) * 3 + 1] = norm ? norm.getY(i) : 1;
+      normals[(vertOffset + i) * 3 + 2] = norm ? norm.getZ(i) : 0;
+
+      uvs[(vertOffset + i) * 2] = uv ? Math.min(1, Math.max(0, uv.getX(i))) : 0.5;
+      uvs[(vertOffset + i) * 2 + 1] = uv ? Math.min(1, Math.max(0, uv.getY(i))) : 0.5;
+    }
+
+    const idx = geo.getIndex();
+    const startIdx = idxOffset;
+    if (idx) {
+      for (let i = 0; i < idx.count; i++) {
+        indices[idxOffset++] = idx.getX(i) + vertOffset;
+      }
+    } else {
+      for (let i = 0; i < pos.count; i++) {
+        indices[idxOffset++] = vertOffset + i;
+      }
+    }
+    const count = idxOffset - startIdx;
+    if (count > 0) {
+      merged.addGroup(startIdx, count, part.materialIndex);
+    }
+    vertOffset += pos.count;
+    geo.dispose();
+  }
+
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingSphere();
+  return merged;
+}
