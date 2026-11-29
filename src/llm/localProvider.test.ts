@@ -58,11 +58,11 @@ describe('Local Vision LLM provider (Ollama / LM Studio)', () => {
     expect((init.headers as Record<string, string>).Authorization).toBeUndefined();
   });
 
-  it('automatically falls back from json_schema to json_object when server rejects json_schema', async () => {
+  it('automatically falls back from json_object to plain mode when server rejects response_format', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
-        new Response('invalid response_format json_schema unsupported', { status: 400 }),
+        new Response('invalid response_format json_object unsupported', { status: 400 }),
       )
       .mockResolvedValueOnce(
         new Response(
@@ -88,7 +88,7 @@ describe('Local Vision LLM provider (Ollama / LM Studio)', () => {
     expect(out).toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const secondBody = JSON.parse((fetchMock.mock.calls[1]![1] as RequestInit).body as string);
-    expect(secondBody.response_format).toEqual({ type: 'json_object' });
+    expect(secondBody.response_format).toBeUndefined();
   });
 
   it('surfaces actionable Ollama CORS and model-not-found diagnostics', async () => {
