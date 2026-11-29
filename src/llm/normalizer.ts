@@ -180,6 +180,51 @@ export function normalizeExtractedSizes(
   return { sizes, notes };
 }
 
+const TITLE_GARMENT_RULES: Array<{
+  pattern: RegExp;
+  category: GarmentCategory;
+  subType: GarmentItem['subType'];
+}> = [
+  { pattern: /\b(sneaker|sneakers|trainer|trainers|running shoe)\b/i, category: 'footwear', subType: 'sneaker' },
+  { pattern: /\b(chelsea boot|ankle boot|combat boot|boot|boots)\b/i, category: 'footwear', subType: 'boot' },
+  { pattern: /\b(stiletto|pump|pumps|slingback|high heel|heels|heel)\b/i, category: 'footwear', subType: 'heel' },
+  { pattern: /\b(loafer|loafers|moccasin|derby|oxford|mule|mules)\b/i, category: 'footwear', subType: 'loafer' },
+  { pattern: /\b(blazer|suit jacket)\b/i, category: 'outerwear', subType: 'blazer' },
+  { pattern: /\b(trench|overcoat|peacoat|parka|mac coat|wool coat|coat)\b/i, category: 'outerwear', subType: 'coat' },
+  { pattern: /\b(cardigan)\b/i, category: 'outerwear', subType: 'cardigan' },
+  { pattern: /\b(jacket|bomber|blouson|anorak|overshirt|shacket)\b/i, category: 'outerwear', subType: 'jacket' },
+  { pattern: /\b(mini\s*dress)\b/i, category: 'dress', subType: 'dress_mini' },
+  { pattern: /\b(maxi\s*dress|gown)\b/i, category: 'dress', subType: 'dress_maxi' },
+  { pattern: /\b(midi\s*dress|slip dress|shirt dress|dress)\b/i, category: 'dress', subType: 'dress_midi' },
+  { pattern: /\b(mini\s*skirt)\b/i, category: 'bottom', subType: 'skirt_mini' },
+  { pattern: /\b(maxi\s*skirt)\b/i, category: 'bottom', subType: 'skirt_maxi' },
+  { pattern: /\b(midi\s*skirt|pleated skirt|skirt)\b/i, category: 'bottom', subType: 'skirt_midi' },
+  { pattern: /\b(trouser|trousers|chino|chinos|slack|slacks|culotte|culottes|pant|pants|cargo)\b/i, category: 'bottom', subType: 'trousers' },
+  { pattern: /\b(jean|jeans|denim pant)\b/i, category: 'bottom', subType: 'jeans' },
+  { pattern: /\b(shorts|bermuda)\b/i, category: 'bottom', subType: 'shorts' },
+  { pattern: /\b(hoodie|hooded sweatshirt|sweatshirt)\b/i, category: 'top', subType: 'hoodie' },
+  { pattern: /\b(sweater|jumper|pullover|turtleneck|mock\s*neck|crew\s*neck|crewneck|knitted\s+\w*\s*crew|knit\s*top|knitwear)\b/i, category: 'top', subType: 'sweater' },
+  { pattern: /\b(t-?shirt|tee)\b/i, category: 'top', subType: 'tshirt' },
+  { pattern: /\b(tank\s*top|tank|camisole|singlet|vest top)\b/i, category: 'top', subType: 'tank' },
+  { pattern: /\b(shirt|blouse|polo|henley)\b/i, category: 'top', subType: 'shirt' },
+];
+
+/**
+ * Cross-checks unambiguous product title keywords against the Vision LLM output so
+ * small local models looking at full-outfit editorial photos never misclassify e.g.
+ * a "Knitted Cotton Crew" sweater as "shorts".
+ */
+export function inferGarmentFromTitle(
+  title: string,
+): { category: GarmentCategory; subType: GarmentItem['subType'] } | null {
+  for (const rule of TITLE_GARMENT_RULES) {
+    if (rule.pattern.test(title)) {
+      return { category: rule.category, subType: rule.subType };
+    }
+  }
+  return null;
+}
+
 export function buildGarmentItemFromExtraction(params: {
   id: string;
   sourceUrl: string;
@@ -191,7 +236,14 @@ export function buildGarmentItemFromExtraction(params: {
     throw new Error('Blocked unsafe non-HTTP product URL');
   }
 
-  const { sizes, notes } = normalizeExtractedSizes(params.raw, params.raw.category);
+  const titleHint = inferGarmentFromTitle(params.raw.title);
+  const category = titleHint ? titleHint.category : params.raw.category;
+  const subType =
+    titleHint && (titleHint.category !== params.raw.category || params.raw.subType !== titleHint.subType)
+      ? titleHint.subType
+      : params.raw.subType;
+
+  const { sizes, notes } = normalizeExtractedSizes(params.raw, category);
   const effectiveSizes: SizeMeasurementsCm[] =
     sizes.length > 0 ? sizes : [{ sizeLabel: 'M' }];
 
@@ -209,15 +261,30 @@ export function buildGarmentItemFromExtraction(params: {
       ? (frontKey ?? swatchKey)
       : undefined;
 
-  // Default to reliable high-pass tiled_swatch; opt into flat_lay_projected only when clean flat-lay exists & pattern is graphic/textured
-  const textureMode: GarmentItem['texture']['mode'] =
-    !swatchKey && !frontKey
-      ? 'solid_pbr'
-      : frontKey && (params.raw.patternType === 'graphic' || params.raw.patternType === 'striped')
-        ? 'flat_lay_projected'
-        : swatchKey
-          ? 'tiled_swatch'
-          : 'solid_pbr';
+  // Use crisp procedural PBR for solid-color items (prevents on-model faces/backdrops from
+  // smearing onto 3D clothes while still storing swatchBlobKey for color sampling & manual crop);
+  // use clean tiled_swatch for patterned fabrics and flat_lay_projected only for graphic tops/dresses.
+  const canFlatLay =
+    Boolean(frontKey) &&
+    params.raw.patternType === 'graphic' &&
+    category !== 'bottom' &&
+    category !== 'footwear';
+
+  const textureMode: GarmentItem['texture']['mode'] = canFlatLay
+    ? 'flat_lay_projected'
+    : swatchKey && params.raw.patternType !== 'solid'
+      ? 'tiled_swatch'
+      : 'solid_pbr';
+
+  const inferredNeckline =
+    params.raw.neckline ??
+    (/\bcrew\b/i.test(params.raw.title)
+      ? 'crew'
+      : /\bv-?neck\b/i.test(params.raw.title)
+        ? 'vneck'
+        : /\bturtleneck|roll\s*neck\b/i.test(params.raw.title)
+          ? 'turtleneck'
+          : undefined);
 
   const defaultSize =
     effectiveSizes.find((s) => /^m$/i.test(s.sizeLabel))?.sizeLabel ??
@@ -233,17 +300,17 @@ export function buildGarmentItemFromExtraction(params: {
     priceAmount: params.raw.priceAmount ?? undefined,
     priceCurrency: params.raw.priceCurrency?.toUpperCase() ?? undefined,
     thumbnailBlobKey: params.blobKeys[0],
-    category: params.raw.category,
-    subType: params.raw.subType,
+    category,
+    subType,
     fitIntent: params.raw.fitIntent,
     measurementSource: params.raw.measurementSource,
-    neckline: params.raw.neckline ?? undefined,
+    neckline: inferredNeckline,
     sleeveStyle: params.raw.sleeveStyle ?? undefined,
     sizes: effectiveSizes,
     defaultSizeLabel: defaultSize,
     defaultStylingOptions: {
       tucked: false,
-      openFront: params.raw.category === 'outerwear',
+      openFront: category === 'outerwear',
     },
     texture: {
       mode: textureMode,

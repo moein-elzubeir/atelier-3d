@@ -540,18 +540,21 @@ export function buildYSaddleLowerBody(params: {
   capLegs?: boolean;
 }): THREE.BufferGeometry {
   const segs = Math.max(16, params.radialSegments ?? 24);
-  // Keep trouser legs centered on the anatomical leg axis while allowing subtle outward expansion
+  // Keep trouser legs centered on the anatomical leg axis while allowing smooth hip drape
   const clampedLegOffsetX = Math.max(
     params.minLegCenterOffsetX,
-    Math.min(params.minLegCenterOffsetX + 0.012, params.hipRx * 0.48),
+    Math.min(params.minLegCenterOffsetX + 0.015, params.hipRx * 0.5),
   );
   const footOffsetX = Math.max(clampedLegOffsetX, params.footCenterOffsetX ?? clampedLegOffsetX);
-  // Cap inner thigh radius near x=0 via mild horizontal flattening if ultra-wide legs would overlap
+  // Prevent inner thighs from crossing x = 0 while preserving generous outer thigh silhouette
   const maxInnerHalf = Math.max(0.055, clampedLegOffsetX - 0.002);
   const legInnerClamp = (r: number) => Math.min(r, maxInnerHalf);
-  // Guarantee pelvis width comfortably encloses both leg tubes at the Y-saddle junction
-  const saddleRx = Math.max(params.hipRx * 0.94, clampedLegOffsetX + params.thighRadiusM * 0.92);
-  const saddleRz = Math.max(params.hipRz * 0.92, params.thighRadiusM * 0.96);
+  const topLegRx = legInnerClamp(params.thighRadiusM * 0.98);
+  const topLegRz = Math.max(params.thighRadiusM * 0.96, params.hipRz * 0.84);
+  // Match pelvis lower rim cleanly to the outer span of both leg tubes (zero horizontal shelf)
+  const legPairOuterX = clampedLegOffsetX + topLegRx;
+  const saddleRx = Math.max(legPairOuterX, params.hipRx * 0.92);
+  const saddleRz = Math.max(topLegRz, params.hipRz * 0.92);
   const hipRx = Math.max(params.hipRx, saddleRx);
   const hipRz = Math.max(params.hipRz, saddleRz);
 
@@ -563,8 +566,10 @@ export function buildYSaddleLowerBody(params: {
     return clampedLegOffsetX + (footOffsetX - clampedLegOffsetX) * tDown;
   };
 
+  // Shift top leg ring outward just enough so its outer edge flows seamlessly into saddleRx
+  const topLegCenterX = Math.max(clampedLegOffsetX, saddleRx - topLegRx);
+
   const makeLegRings = (side: -1 | 1): LoftRing[] => {
-    const xC = side * clampedLegOffsetX;
     const rings: LoftRing[] = [
       {
         y: params.hemY,
@@ -585,18 +590,19 @@ export function buildYSaddleLowerBody(params: {
       });
     }
     const midY = params.crotchY - legSpan * 0.16;
+    const midCenterX = legCenterAtY(midY) * 0.5 + topLegCenterX * 0.5;
     rings.push({
       y: midY,
-      rx: legInnerClamp(params.thighRadiusM * 0.96),
-      rz: params.thighRadiusM * 0.95,
-      xOffset: side * legCenterAtY(midY),
+      rx: legInnerClamp(params.thighRadiusM * 0.97),
+      rz: Math.max(params.thighRadiusM * 0.95, topLegRz * 0.96),
+      xOffset: side * midCenterX,
       v: 0.65,
     });
     rings.push({
-      y: params.crotchY + 0.006,
-      rx: legInnerClamp(params.thighRadiusM * 0.94),
-      rz: params.thighRadiusM * 0.94,
-      xOffset: xC * 0.96,
+      y: params.crotchY + 0.014,
+      rx: topLegRx,
+      rz: topLegRz,
+      xOffset: side * topLegCenterX,
       v: 0.72,
     });
     return rings;
@@ -611,20 +617,20 @@ export function buildYSaddleLowerBody(params: {
     capBottom: params.capLegs ?? false,
   });
 
-  // Explicit crotch saddle bridge panel closing the gap between left & right inner thighs at x = 0
-  const bridgeHalfX = Math.max(0.015, clampedLegOffsetX - params.thighRadiusM * 0.45);
-  const bridgeHalfZ = Math.max(0.04, saddleRz * 0.75);
-  const yC = params.crotchY;
-  const yUp = params.crotchY + 0.025;
+  // Explicit crotch saddle bridge panel tucked cleanly between inner thighs at x = 0
+  const bridgeHalfX = Math.max(0.015, topLegCenterX - topLegRx * 0.55);
+  const bridgeHalfZ = Math.min(saddleRz * 0.68, topLegRz * 0.76);
+  const yC = params.crotchY + 0.004;
+  const yUp = params.crotchY + 0.028;
   const bPos = new Float32Array([
     -bridgeHalfX, yC, bridgeHalfZ,
     bridgeHalfX, yC, bridgeHalfZ,
     bridgeHalfX, yC, -bridgeHalfZ,
     -bridgeHalfX, yC, -bridgeHalfZ,
-    -bridgeHalfX * 1.1, yUp, bridgeHalfZ * 1.05,
-    bridgeHalfX * 1.1, yUp, bridgeHalfZ * 1.05,
-    bridgeHalfX * 1.1, yUp, -bridgeHalfZ * 1.05,
-    -bridgeHalfX * 1.1, yUp, -bridgeHalfZ * 1.05,
+    -bridgeHalfX * 1.06, yUp, bridgeHalfZ * 1.02,
+    bridgeHalfX * 1.06, yUp, bridgeHalfZ * 1.02,
+    bridgeHalfX * 1.06, yUp, -bridgeHalfZ * 1.02,
+    -bridgeHalfX * 1.06, yUp, -bridgeHalfZ * 1.02,
   ]);
   const bUv = new Float32Array([
     0.45, 0.7, 0.55, 0.7, 0.55, 0.74, 0.45, 0.74,
@@ -644,16 +650,42 @@ export function buildYSaddleLowerBody(params: {
   bridgeGeo.setIndex(bIdx);
   bridgeGeo.computeVertexNormals();
 
-  // Unified pelvis-to-waistband loft rising cleanly above crotchY
+  // Unified pelvis-to-waistband loft with smooth figure-8 crotch pinch (cos^4) & arched
+  // hip-to-thigh hem so the pelvis drapes seamlessly into both trouser legs with zero horizontal shelf.
+  const crotchPinch = (strength: number) => (theta: number) => {
+    const c = Math.cos(theta);
+    return 1 - strength * (c * c * c * c);
+  };
+  const crotchArchY = (dropM: number) => (theta: number) => {
+    const s = Math.sin(theta);
+    return -dropM * (s * s);
+  };
+
   const upperRings: LoftRing[] = [
-    { y: params.crotchY, rx: saddleRx, rz: saddleRz, v: 0.72 },
     {
-      y: params.crotchY + (params.hipY - params.crotchY) * 0.5,
-      rx: (saddleRx + hipRx) / 2,
-      rz: (saddleRz + hipRz) / 2,
-      v: 0.8,
+      y: params.crotchY + 0.002,
+      rx: saddleRx * 0.995,
+      rz: topLegRz * 0.99,
+      v: 0.71,
+      rMod: crotchPinch(0.26),
+      yMod: crotchArchY(0.032),
     },
-    { y: params.hipY, rx: hipRx, rz: hipRz, v: 0.87 },
+    {
+      y: params.crotchY + (params.hipY - params.crotchY) * 0.32,
+      rx: saddleRx * 0.62 + hipRx * 0.38,
+      rz: topLegRz * 0.55 + hipRz * 0.45,
+      v: 0.77,
+      rMod: crotchPinch(0.14),
+      yMod: crotchArchY(0.014),
+    },
+    {
+      y: params.crotchY + (params.hipY - params.crotchY) * 0.68,
+      rx: saddleRx * 0.2 + hipRx * 0.8,
+      rz: topLegRz * 0.2 + hipRz * 0.8,
+      v: 0.83,
+      rMod: crotchPinch(0.05),
+    },
+    { y: params.hipY, rx: hipRx, rz: hipRz, v: 0.88 },
     {
       y: params.hipY + (params.waistY - params.hipY) * 0.55,
       rx: (hipRx + params.waistRx) / 2,
@@ -664,7 +696,7 @@ export function buildYSaddleLowerBody(params: {
   ];
 
   const pelvisGeo = loftRingsToGeometry(upperRings, {
-    radialSegments: Math.max(28, segs),
+    radialSegments: Math.max(36, segs),
   });
 
   return mergeGeometriesWithGroups([
