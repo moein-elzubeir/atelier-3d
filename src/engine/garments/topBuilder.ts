@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import type { ParametricFitSolution } from '@/fit/fitEngine';
 import type { GarmentItem, NecklineStyle } from '@/types/domain';
+import { sampleArmCenterAndTangent } from '../bodyLandmarks';
 import { computeTopRenderEnvelopeAtY, computeTopVerticalBounds } from '../envelopes';
 import {
-  buildLimbTube,
+  buildCurvedLimbTube,
   loftRingsToGeometry,
   mergeGeometriesWithGroups,
   type LoftRing,
@@ -45,8 +46,9 @@ export function buildSleevesGeometry(
   }
 
   const bicepR = Math.max(minArmRadiusM + layerClearanceM, gp.bicepCircM / (2 * Math.PI));
+  const elbowR = Math.max(body.leftArm.elbowRadiusM + layerClearanceM + 0.004, bicepR * 0.9);
   const cuffR = Math.max(
-    body.leftArm.wristRadiusM + layerClearanceM + 0.004,
+    body.leftArm.wristRadiusM + layerClearanceM + 0.005,
     Math.min(bicepR * 0.96, gp.cuffCircM / (2 * Math.PI)),
   );
   const len = Math.min(body.leftArm.lengthM * 1.15, gp.sleeveLengthM);
@@ -54,24 +56,29 @@ export function buildSleevesGeometry(
 
   const sleeves: Array<{ geometry: THREE.BufferGeometry; materialIndex: number }> = [];
   for (const arm of [body.leftArm, body.rightArm]) {
-    // Start sleeve slightly inside shoulder cap and extend downward along A-pose arm axis
-    const dir = new THREE.Vector3(...arm.direction).normalize();
     const startOrigin: [number, number, number] = [
-      arm.shoulderOrigin[0] + arm.side * Math.min(0.03, dropOffset * 0.4),
-      arm.shoulderOrigin[1] - Math.min(0.025, dropOffset * 0.35),
+      arm.shoulderOrigin[0] + arm.side * Math.min(0.028, dropOffset * 0.38),
+      arm.shoulderOrigin[1] - Math.min(0.022, dropOffset * 0.3),
       arm.shoulderOrigin[2],
     ];
-    const stations = [
-      { distM: -0.012, radiusM: bicepR * 0.98 },
-      { distM: 0.02, radiusM: bicepR * 1.04 },
-      { distM: len * 0.45, radiusM: bicepR * 0.92 + cuffR * 0.08 },
-      { distM: len, radiusM: cuffR },
-    ];
-    const tube = buildLimbTube({
-      origin: startOrigin,
-      direction: [dir.x, dir.y, dir.z],
+
+    const distFractions = [-0.012 / Math.max(0.1, len), 0.06, 0.28, 0.5, 0.74, 1.0];
+    const stations = distFractions.map((frac) => {
+      const distM = frac * len;
+      const { point, tangent } = sampleArmCenterAndTangent(arm, distM, startOrigin);
+      const t = Math.max(0, Math.min(1, frac));
+      const r =
+        t < 0.08
+          ? bicepR * 1.02
+          : t < 0.5
+            ? bicepR + (elbowR - bicepR) * ((t - 0.08) / 0.42)
+            : elbowR + (cuffR - elbowR) * ((t - 0.5) / 0.5);
+      return { point, tangent, rx: r, rz: r, v: t };
+    });
+
+    const tube = buildCurvedLimbTube({
       stations,
-      radialSegments: 18,
+      radialSegments: 20,
       capStart: true,
       capEnd: false,
     });

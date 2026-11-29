@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 import type { ParametricFitSolution } from '@/fit/fitEngine';
-import type { GarmentCategory, GarmentItem, GarmentSubType } from '@/types/domain';
+import type { BaseFrame, GarmentCategory, GarmentItem, GarmentSubType } from '@/types/domain';
 
 export interface CrossSection {
   y: number;
@@ -12,7 +12,8 @@ export interface CrossSection {
 export interface ArmAxis {
   side: -1 | 1;
   shoulderOrigin: [number, number, number];
-  direction: [number, number, number]; // unit vector pointing down & outward in A-pose
+  direction: [number, number, number]; // upper-arm unit vector (shoulder -> elbow)
+  forearmDirection: [number, number, number]; // forearm unit vector (elbow -> wrist)
   lengthM: number;
   bicepRadiusM: number;
   elbowRadiusM: number;
@@ -20,6 +21,7 @@ export interface ArmAxis {
 }
 
 export interface BodyLandmarks {
+  frame: BaseFrame;
   heelElevationM: number;
   floorY: number;
   ankleY: number;
