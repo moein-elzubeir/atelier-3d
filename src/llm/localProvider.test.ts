@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { testLlmConnection } from './client';
+import { runGarmentExtraction, testLlmConnection } from './client';
 import {
   callLocalOpenAiStructured,
   extractJsonFromLlmText,
   normalizeLocalBaseUrl,
+  toCompactLocalSchema,
 } from './providers/local';
+import { GARMENT_EXTRACTION_JSON_SCHEMA } from './schemas';
 
 describe('Local Vision LLM provider (Ollama / LM Studio)', () => {
   afterEach(() => {
@@ -160,5 +162,103 @@ describe('Local Vision LLM provider (Ollama / LM Studio)', () => {
     const retryUserContent = retryBody.messages[1].content as Array<{ type: string; text?: string }>;
     expect(retryUserContent.filter((c) => c.type === 'image_url')).toHaveLength(1);
     expect(retryUserContent[0]!.text!.length).toBeLessThanOrEqual(2400);
+  });
+
+  it('compacts local JSON schema by removing nullable measurement keys from required', () => {
+    const compact = toCompactLocalSchema(GARMENT_EXTRACTION_JSON_SCHEMA);
+    const sizesSchema = (compact.properties as Record<string, Record<string, unknown>>).sizes!;
+    const itemSchema = sizesSchema.items as Record<string, unknown>;
+    expect(itemSchema.required).toEqual(['sizeLabel']);
+    expect((compact.required as string[]).includes('liningHex')).toBe(false);
+    expect((compact.required as string[]).includes('brand')).toBe(true);
+  });
+
+  it('repairs trailing commas, think blocks, and truncated JSON arrays/objects', () => {
+    expect(
+      extractJsonFromLlmText('<think>analyzing shirt</think>\n{"brand": "Uniqlo", "sizes": [{"sizeLabel": "M",},],}'),
+    ).toEqual({ brand: 'Uniqlo', sizes: [{ sizeLabel: 'M' }] });
+
+    expect(
+      extractJsonFromLlmText(
+        '{"brand": "Zara", "title": "Boxy Tee", "sizes": [{"sizeLabel": "S"}, {"sizeLabel": "M", "chestGarment": 108',
+      ),
+    ).toEqual({
+      brand: 'Zara',
+      title: 'Boxy Tee',
+      sizes: [{ sizeLabel: 'S' }, { sizeLabel: 'M', chestGarment: 108 }],
+    });
+  });
+
+  it('retries in json_object mode when json_schema returns unparseable text', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ choices: [{ message: { content: 'not json at all' } }] }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ choices: [{ message: { content: '{"ok": true}' } }] }), {
+          status: 200,
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const out = await callLocalOpenAiStructured({
+      apiKey: '',
+      model: 'qwen2.5vl:7b',
+      baseUrl: 'http://localhost:11434/v1',
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      images: [],
+      jsonSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+      schemaName: 'ping',
+    });
+
+    expect(out).toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('coerces compact local garment replies with synonyms, short hex, and array crop hints', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    brand: 'Studio Local',
+                    title: 'Heavy Tee',
+                    subType: 't-shirt',
+                    neckline: 'crew neck',
+                    sleeveStyle: 'short sleeve',
+                    primaryHex: '#111',
+                    swatchCropHint: [0.2, 0.3, 0.25, 0.25],
+                    sizes: [{ sizeLabel: 'M', chestGarment: '110' }],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    const parsed = await runGarmentExtraction(
+      { provider: 'local', model: 'qwen2.5vl:7b', apiKey: '', baseUrl: 'http://localhost:11434/v1' },
+      'Extract item',
+      [],
+    );
+
+    expect(parsed.category).toBe('top');
+    expect(parsed.subType).toBe('tshirt');
+    expect(parsed.neckline).toBe('crew');
+    expect(parsed.sleeveStyle).toBe('short');
+    expect(parsed.primaryHex).toBe('#111111');
+    expect(parsed.swatchCropHint).toEqual({ x: 0.2, y: 0.3, w: 0.25, h: 0.25 });
+    expect(parsed.sizes[0]?.chestGarment).toBe(110);
   });
 });
