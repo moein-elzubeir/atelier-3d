@@ -11,6 +11,7 @@ import {
 import {
   compositeChestGraphicDecalAtlas,
   equalizeAndMakeTileableSwatch,
+  findCleanFabricSwatch,
   type RgbaImageBuffer,
 } from './swatchExtractor';
 import {
@@ -235,5 +236,22 @@ describe('tiered texture pipeline', () => {
 
     cache.disposeAll();
     expect(s2).toHaveBeenCalledTimes(1);
+  });
+
+  it('locates clean trouser fabric on a full-body editorial photo while rejecting face/backdrop crops', () => {
+    // 100x100 simulated standing model on white studio backdrop:
+    // Head/skin top center (y 6..20), white shirt (y 20..50), sage-olive trousers (y 52..92, x 32..68)
+    const editorial = makeImage(100, 100, (x, y) => {
+      if (x >= 44 && x <= 56 && y >= 6 && y <= 20) return [198, 146, 118]; // skin/face
+      if (x >= 34 && x <= 66 && y >= 22 && y <= 50) return [242, 240, 236]; // white shirt
+      if (x >= 32 && x <= 68 && y >= 52 && y <= 92) return [142, 148, 108]; // sage-olive trousers
+      return [250, 250, 250]; // white studio wall
+    });
+
+    // Bad crop spanning head + white background must be rejected in favor of clean lower trouser patch
+    const res = findCleanFabricSwatch(editorial, 'bottom', { x: 0.35, y: 0.05, w: 0.35, h: 0.35 });
+    expect(res.clean).toBe(true);
+    expect(res.rect.y).toBeGreaterThanOrEqual(0.5);
+    expect(res.sampledHex).toBe('#8e946c');
   });
 });
