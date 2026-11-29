@@ -20,10 +20,11 @@ export function buildFootwearMesh(
   _layerContext: LayerContext,
 ): GarmentMeshOutput {
   const parts: Array<{ geometry: THREE.BufferGeometry; materialIndex: number }> = [];
-  const footW = body.ankleRadiusM * 1.24;
+  const footW = Math.min(0.047, Math.max(0.035, body.ankleRadiusM * 1.12));
 
+  const footOffsetX = body.footCenterOffsetXM ?? body.legCenterOffsetXM;
   for (const side of [-1, 1] as const) {
-    const x = side * body.legCenterOffsetXM;
+    const x = side * footOffsetX;
 
     if (item.subType === 'heel') {
       const heelH = Math.max(0.068, body.heelElevationM);

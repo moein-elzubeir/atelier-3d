@@ -1,3 +1,5 @@
+import { RotateCcw, Upload } from 'lucide-react';
+import { useRef } from 'react';
 import { cmToIn, type BodyProfile } from '@/types/domain';
 import { useStudioStore } from '../store/studioStore';
 
@@ -32,8 +34,12 @@ export function BodyProfileEditor() {
   const activeProfile = useStudioStore((s) => s.activeProfile);
   const selectProfile = useStudioStore((s) => s.selectProfile);
   const updateActiveProfile = useStudioStore((s) => s.updateActiveProfile);
+  const uploadCustomMannequinGlb = useStudioStore((s) => s.uploadCustomMannequinGlb);
+  const clearCustomMannequinGlb = useStudioStore((s) => s.clearCustomMannequinGlb);
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const unit = activeProfile.unitPreference;
+  const surface = activeProfile.mannequinSurface ?? 'glossy';
   const formatVal = (cm: number) =>
     unit === 'in' ? `${cmToIn(cm).toFixed(1)} in` : `${cm.toFixed(1)} cm`;
 
@@ -68,8 +74,8 @@ export function BodyProfileEditor() {
         </button>
       </div>
 
+      {/* Mannequin Finish swatches + Glossy/Matte toggle */}
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-zinc-400">Mannequin Finish</span>
         <div className="flex items-center gap-1.5">
           {MANNEQUIN_FINISHES.map((f) => {
             const active = activeProfile.skinToneHex.toLowerCase() === f.hex.toLowerCase();
@@ -86,6 +92,63 @@ export function BodyProfileEditor() {
               />
             );
           })}
+        </div>
+
+        <div className="flex rounded-md border border-zinc-700 bg-zinc-900 p-0.5 text-[10px]">
+          {(['glossy', 'matte'] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => updateActiveProfile({ mannequinSurface: mode })}
+              className={`rounded px-2 py-0.5 capitalize ${
+                surface === mode
+                  ? 'bg-zinc-100 font-medium text-zinc-950'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {mode}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Custom .glb mannequin uploader */}
+      <div className="flex items-center justify-between gap-2 rounded-md border border-zinc-800 bg-zinc-900/60 px-2.5 py-1.5">
+        <span className="truncate text-[11px] text-zinc-400">
+          {activeProfile.customMannequinBlobKey
+            ? 'Custom .glb mannequin active'
+            : 'Sculpted CC0 MakeHuman .glb'}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".glb,model/gltf-binary"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) uploadCustomMannequinGlb(file);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+          >
+            <Upload className="h-3 w-3" />
+            Import .glb
+          </button>
+          {activeProfile.customMannequinBlobKey && (
+            <button
+              type="button"
+              onClick={() => clearCustomMannequinGlb()}
+              title="Restore bundled CC0 mannequin"
+              className="rounded border border-zinc-700 bg-zinc-800 p-1 text-zinc-300 hover:bg-zinc-700"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          )}
         </div>
       </div>
 

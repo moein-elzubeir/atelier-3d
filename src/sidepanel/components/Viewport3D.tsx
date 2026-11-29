@@ -1,14 +1,24 @@
 import { ContactShadows, OrbitControls } from '@react-three/drei';
-import { Canvas } from '@react-three/fiber';
+import { Canvas, useThree } from '@react-three/fiber';
 import { RotateCcw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
+import {
+  deformGlbMannequin,
+  extractBodyLandmarksFromGlb,
+  loadBundledGlbMannequin,
+  parseGlbMannequinBuffer,
+  type CachedGlbMannequin,
+} from '@/engine/glbMannequin';
 import { resolveOutfitLayering, type ResolvedOutfitItem } from '@/engine/layeringEngine';
 import { buildMannequinGeometry } from '@/engine/mannequinBuilder';
 import { defaultMeshRegistry } from '@/engine/registry';
 import type { BodyLandmarks, GarmentMeshOutput } from '@/engine/types';
+import { getFootwearHeelElevationCm } from '@/fit/easeTables';
 import type { ZoneFitStatus } from '@/fit/fitEngine';
+import { getBlob } from '@/storage/db';
 import { disposeFabricBumpCache } from '@/textures/pbrMaterials';
 import {
   buildGarmentMaterials,
@@ -41,18 +51,56 @@ function worstZoneStatus(resolved: ResolvedOutfitItem): ZoneFitStatus {
   return worst;
 }
 
-function MannequinMesh({ body, skinToneHex }: { body: BodyLandmarks; skinToneHex: string }) {
-  const geometry = useMemo(() => buildMannequinGeometry(body), [body]);
-  useEffect(() => () => geometry.dispose(), [geometry]);
+/**
+ * Generates an offline procedural studio IBL environment map via Three.js RoomEnvironment
+ * (100% local, zero remote HDR CDN fetches — strict MV3 CSP compliant) giving glossy
+ * fiberglass mannequins crisp specular studio reflections.
+ */
+function StudioEnvironment() {
+  const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
+  const invalidate = useThree((s) => s.invalidate);
 
+  useEffect(() => {
+    const pmrem = new THREE.PMREMGenerator(gl);
+    pmrem.compileEquirectangularShader();
+    const room = new RoomEnvironment();
+    const envTarget = pmrem.fromScene(room, 0.04);
+    const prevEnv = scene.environment;
+    scene.environment = envTarget.texture;
+    room.dispose();
+    invalidate();
+
+    return () => {
+      scene.environment = prevEnv;
+      envTarget.dispose();
+      pmrem.dispose();
+      invalidate();
+    };
+  }, [gl, scene, invalidate]);
+
+  return null;
+}
+
+function MannequinMesh({
+  geometry,
+  skinToneHex,
+  surface,
+}: {
+  geometry: THREE.BufferGeometry;
+  skinToneHex: string;
+  surface: 'glossy' | 'matte';
+}) {
+  const isGlossy = surface === 'glossy';
   return (
     <mesh geometry={geometry} castShadow receiveShadow>
       <meshPhysicalMaterial
         color={skinToneHex}
-        roughness={0.38}
+        roughness={isGlossy ? 0.17 : 0.48}
         metalness={0.02}
-        clearcoat={0.22}
-        clearcoatRoughness={0.4}
+        clearcoat={isGlossy ? 0.92 : 0.16}
+        clearcoatRoughness={isGlossy ? 0.1 : 0.44}
+        envMapIntensity={isGlossy ? 1.0 : 0.55}
       />
     </mesh>
   );
@@ -80,36 +128,26 @@ function GarmentMeshItem({
 }) {
   const [meshOut, setMeshOut] = useState<GarmentMeshOutput | null>(null);
   const [materials, setMaterials] = useState<BuiltGarmentMaterials | null>(null);
-
   const liveMeshRef = useRef<GarmentMeshOutput | null>(null);
   const liveMatsRef = useRef<BuiltGarmentMaterials | null>(null);
   const latestItemRef = useRef(resolved.item);
   latestItemRef.current = resolved.item;
 
-  // Dispose active geometry & materials only on unmount
-  useEffect(() => {
-    return () => {
-      liveMeshRef.current?.geometry.dispose();
-      liveMeshRef.current = null;
-      disposeBuiltMaterials(liveMatsRef.current);
-      liveMatsRef.current = null;
-    };
-  }, []);
-
   useEffect(() => {
     let cancelled = false;
     defaultMeshRegistry
       .buildGarment(body, resolved.fit, resolved.item, resolved.layerContext)
-      .then((res) => {
+      .then((next) => {
         if (cancelled) {
-          res.geometry.dispose();
+          next.geometry.dispose();
           return;
         }
         const prev = liveMeshRef.current;
-        liveMeshRef.current = res;
-        setMeshOut(res);
-        // Dispose previous geometry strictly after swapping in replacement
-        prev?.geometry.dispose();
+        liveMeshRef.current = next;
+        setMeshOut(next);
+        if (prev && prev !== next) {
+          prev.geometry.dispose();
+        }
       })
       .catch(() => {});
 
@@ -119,29 +157,43 @@ function GarmentMeshItem({
   }, [body, resolved]);
 
   const textureKey = computeTextureCacheKey(resolved.item);
-  const liningHex = resolved.item.texture.liningHex ?? '';
+  const liningKey = resolved.item.texture.liningHex ?? '';
 
   useEffect(() => {
     let cancelled = false;
-
     buildGarmentMaterials(latestItemRef.current, sharedTextureCache)
-      .then((res) => {
+      .then((next) => {
         if (cancelled) {
-          disposeBuiltMaterials(res);
+          disposeBuiltMaterials(next);
           return;
         }
         const prev = liveMatsRef.current;
-        liveMatsRef.current = res;
-        setMaterials(res);
-        // Dispose previous materials strictly after swapping in replacement
-        disposeBuiltMaterials(prev);
+        liveMatsRef.current = next;
+        setMaterials(next);
+        if (prev && prev !== next) {
+          disposeBuiltMaterials(prev);
+        }
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
     };
-  }, [textureKey, liningHex]);
+  }, [textureKey, liningKey]);
+
+  useEffect(
+    () => () => {
+      if (liveMeshRef.current) {
+        liveMeshRef.current.geometry.dispose();
+        liveMeshRef.current = null;
+      }
+      if (liveMatsRef.current) {
+        disposeBuiltMaterials(liveMatsRef.current);
+        liveMatsRef.current = null;
+      }
+    },
+    [],
+  );
 
   const heatmapMat = useMemo(() => {
     if (!showFitHeatmap) return null;
@@ -190,23 +242,86 @@ export function Viewport3D() {
 
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [baseGlb, setBaseGlb] = useState<CachedGlbMannequin | null>(null);
 
   const garmentsById = useMemo(
     () => new Map(garments.map((g) => [g.id, g])),
     [garments],
   );
 
+  const footwearItem = equippedSlots.footwear
+    ? garmentsById.get(equippedSlots.footwear.itemId)
+    : undefined;
+  const heelElevationM = footwearItem
+    ? getFootwearHeelElevationCm(footwearItem.subType) / 100
+    : 0;
+
+  // Load either user's custom uploaded GLB (from IDB) or bundled CC0 MakeHuman GLB
+  useEffect(() => {
+    let cancelled = false;
+    let ownedCustomGeo: THREE.BufferGeometry | null = null;
+
+    const load = async () => {
+      if (activeProfile.customMannequinBlobKey) {
+        const record = await getBlob(activeProfile.customMannequinBlobKey);
+        if (record) {
+          const buf = await record.blob.arrayBuffer();
+          const parsed = await parseGlbMannequinBuffer(buf);
+          if (cancelled) {
+            parsed.geometry.dispose();
+            return;
+          }
+          ownedCustomGeo = parsed.geometry;
+          setBaseGlb(parsed);
+          return;
+        }
+      }
+
+      const bundled = await loadBundledGlbMannequin(activeProfile.frame);
+      if (!cancelled) {
+        setBaseGlb(bundled);
+      }
+    };
+
+    load().catch(() => {
+      if (!cancelled) setBaseGlb(null);
+    });
+
+    return () => {
+      cancelled = true;
+      ownedCustomGeo?.dispose();
+    };
+  }, [activeProfile.frame, activeProfile.customMannequinBlobKey]);
+
+  // Deform the sculpted GLB live from cm sliders & extract surface-aligned BodyLandmarks
+  const glbDerived = useMemo(() => {
+    if (!baseGlb) return null;
+    const geometry = deformGlbMannequin(baseGlb, activeProfile, heelElevationM);
+    const landmarks = extractBodyLandmarksFromGlb(geometry, activeProfile, heelElevationM);
+    return { geometry, landmarks };
+  }, [baseGlb, activeProfile, heelElevationM]);
+
+  useEffect(() => () => glbDerived?.geometry.dispose(), [glbDerived]);
+
   const resolvedScene = useMemo(
-    () => resolveOutfitLayering(activeProfile, garmentsById, equippedSlots),
-    [activeProfile, garmentsById, equippedSlots],
+    () => resolveOutfitLayering(activeProfile, garmentsById, equippedSlots, glbDerived?.landmarks),
+    [activeProfile, garmentsById, equippedSlots, glbDerived],
   );
+
+  const fallbackProceduralGeo = useMemo(
+    () => (glbDerived ? null : buildMannequinGeometry(resolvedScene.body)),
+    [glbDerived, resolvedScene.body],
+  );
+  useEffect(() => () => fallbackProceduralGeo?.dispose(), [fallbackProceduralGeo]);
+
+  const activeMannequinGeo = glbDerived?.geometry ?? fallbackProceduralGeo;
 
   const shadowBakeKey = useMemo(
     () =>
-      `${activeProfile.heightCm}-${activeProfile.inseamCm}-${resolvedScene.items
+      `${baseGlb ? 'glb' : 'proc'}-${activeProfile.frame}-${activeProfile.heightCm}-${activeProfile.inseamCm}-${resolvedScene.items
         .map((i) => `${i.item.id}:${i.slotState.sizeLabel}:${i.slotState.tucked}:${i.slotState.openFront}`)
         .join('|')}`,
-    [activeProfile.heightCm, activeProfile.inseamCm, resolvedScene.items],
+    [baseGlb, activeProfile.frame, activeProfile.heightCm, activeProfile.inseamCm, resolvedScene.items],
   );
 
   const resetCamera = () => {
@@ -239,10 +354,13 @@ export function Viewport3D() {
 
       {!contextLost && (
         <Canvas
+          frameloop="demand"
           shadows
           dpr={[1, 2]}
-          camera={{ position: [0, 0.96, 3.25], fov: 34, near: 0.05, far: 25 }}
+          camera={{ position: [0, 0.96, 3.3], fov: 34, near: 0.05, far: 25 }}
           onCreated={({ gl }) => {
+            gl.toneMapping = THREE.ACESFilmicToneMapping;
+            gl.toneMappingExposure = 1.05;
             gl.domElement.addEventListener('webglcontextlost', (e) => {
               e.preventDefault();
               sharedTextureCache.disposeAll();
@@ -251,42 +369,46 @@ export function Viewport3D() {
             });
           }}
         >
-          {/* Seamless boutique cool-slate gallery lighting — 100% procedural under MV3 CSP */}
+          {/* Seamless gallery backdrop + offline procedural RoomEnvironment IBL reflections */}
           <color attach="background" args={['#535862']} />
           <fog attach="fog" args={['#535862', 5.5, 13.5]} />
-          <hemisphereLight args={['#f5f7fc', '#3f434c', 0.95]} />
+          <StudioEnvironment />
+          <hemisphereLight args={['#f5f7fc', '#454a54', 0.55]} />
           <directionalLight
-            position={[2.0, 3.6, 2.8]}
-            intensity={1.25}
-            color="#fffcf7"
+            position={[2.1, 3.6, 2.8]}
+            intensity={1.15}
+            color="#fffdf9"
             castShadow
             shadow-mapSize-width={1024}
             shadow-mapSize-height={1024}
           />
-          <directionalLight position={[-2.4, 2.2, 1.4]} intensity={0.55} color="#dce6fa" />
-          <directionalLight position={[0.2, 1.8, -2.8]} intensity={0.6} color="#eef2fa" />
+          <directionalLight position={[-2.4, 2.2, 1.4]} intensity={0.45} color="#dce6fa" />
+          <directionalLight position={[0.2, 1.8, -2.8]} intensity={0.5} color="#eef2fa" />
 
           {/* Seamless studio floor blending cleanly into gallery fog */}
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.001, 0]} receiveShadow>
             <circleGeometry args={[12, 48]} />
-            <meshStandardMaterial color="#5c616c" roughness={0.88} metalness={0.04} />
+            <meshStandardMaterial color="#5c616c" roughness={0.9} metalness={0.04} />
           </mesh>
 
           <ContactShadows
             key={shadowBakeKey}
             position={[0, 0.001, 0]}
-            opacity={0.48}
-            scale={2.4}
+            opacity={0.46}
+            scale={2.5}
             blur={2.1}
             far={1.4}
             frames={1}
           />
 
           <group position={[0, 0, 0]}>
-            <MannequinMesh
-              body={resolvedScene.body}
-              skinToneHex={activeProfile.skinToneHex}
-            />
+            {activeMannequinGeo && (
+              <MannequinMesh
+                geometry={activeMannequinGeo}
+                skinToneHex={activeProfile.skinToneHex}
+                surface={activeProfile.mannequinSurface ?? 'glossy'}
+              />
+            )}
             {resolvedScene.items.map((resolved) => (
               <GarmentMeshItem
                 key={`${resolved.slot}:${resolved.item.id}`}
@@ -306,7 +428,7 @@ export function Viewport3D() {
             target={[0, 0.9, 0]}
             enablePan={false}
             minDistance={1.0}
-            maxDistance={4.4}
+            maxDistance={4.6}
             minPolarAngle={Math.PI * 0.14}
             maxPolarAngle={Math.PI * 0.52}
           />

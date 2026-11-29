@@ -535,6 +535,7 @@ export function buildYSaddleLowerBody(params: {
   waistRx: number;
   waistRz: number;
   minLegCenterOffsetX: number;
+  footCenterOffsetX?: number;
   radialSegments?: number;
   capLegs?: boolean;
 }): THREE.BufferGeometry {
@@ -544,6 +545,7 @@ export function buildYSaddleLowerBody(params: {
     params.minLegCenterOffsetX,
     Math.min(params.minLegCenterOffsetX + 0.012, params.hipRx * 0.48),
   );
+  const footOffsetX = Math.max(clampedLegOffsetX, params.footCenterOffsetX ?? clampedLegOffsetX);
   // Cap inner thigh radius near x=0 via mild horizontal flattening if ultra-wide legs would overlap
   const maxInnerHalf = Math.max(0.055, clampedLegOffsetX - 0.002);
   const legInnerClamp = (r: number) => Math.min(r, maxInnerHalf);
@@ -556,10 +558,21 @@ export function buildYSaddleLowerBody(params: {
   const legSpan = Math.max(0.06, params.crotchY - params.hemY);
   const hasKnee = params.kneeY > params.hemY + 0.04 && params.kneeY < params.crotchY - 0.04;
 
+  const legCenterAtY = (y: number): number => {
+    const tDown = Math.min(1, Math.max(0, (params.crotchY - y) / Math.max(0.2, params.crotchY)));
+    return clampedLegOffsetX + (footOffsetX - clampedLegOffsetX) * tDown;
+  };
+
   const makeLegRings = (side: -1 | 1): LoftRing[] => {
     const xC = side * clampedLegOffsetX;
     const rings: LoftRing[] = [
-      { y: params.hemY, rx: legInnerClamp(params.hemRadiusM), rz: params.hemRadiusM * 0.96, xOffset: xC, v: 0 },
+      {
+        y: params.hemY,
+        rx: legInnerClamp(params.hemRadiusM),
+        rz: params.hemRadiusM * 0.96,
+        xOffset: side * legCenterAtY(params.hemY),
+        v: 0,
+      },
     ];
     if (hasKnee) {
       const vKnee = (params.kneeY - params.hemY) / legSpan;
@@ -567,7 +580,7 @@ export function buildYSaddleLowerBody(params: {
         y: params.kneeY,
         rx: legInnerClamp(params.kneeRadiusM),
         rz: params.kneeRadiusM * 0.96,
-        xOffset: xC,
+        xOffset: side * legCenterAtY(params.kneeY),
         v: vKnee * 0.72,
       });
     }
@@ -576,7 +589,7 @@ export function buildYSaddleLowerBody(params: {
       y: midY,
       rx: legInnerClamp(params.thighRadiusM * 0.96),
       rz: params.thighRadiusM * 0.95,
-      xOffset: xC,
+      xOffset: side * legCenterAtY(midY),
       v: 0.65,
     });
     rings.push({

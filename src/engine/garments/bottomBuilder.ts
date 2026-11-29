@@ -48,10 +48,15 @@ export function buildBottomMesh(
         rz = hipRz + (hemRz - hipRz) * k;
       }
       const b = body.sampleTorsoAtY(Math.max(body.crotchY, y));
+      const tDown = Math.min(1, Math.max(0, (body.crotchY - y) / Math.max(0.2, body.crotchY - body.ankleY)));
+      const stanceX =
+        body.legCenterOffsetXM +
+        ((body.footCenterOffsetXM ?? body.legCenterOffsetXM) - body.legCenterOffsetXM) * tDown;
+      const legRAtY = body.thighRadiusM + (body.ankleRadiusM - body.thighRadiusM) * tDown;
       rings.push({
         y,
-        rx: Math.max(rx, y >= body.crotchY ? b.rx + clearanceM : body.legCenterOffsetXM + body.thighRadiusM + clearanceM),
-        rz: Math.max(rz, y >= body.crotchY ? b.rz + clearanceM : body.thighRadiusM + clearanceM),
+        rx: Math.max(rx, y >= body.crotchY ? b.rx + clearanceM : stanceX + legRAtY + clearanceM),
+        rz: Math.max(rz, y >= body.crotchY ? b.rz + clearanceM : legRAtY + clearanceM),
         v: frac,
       });
     }
@@ -87,6 +92,7 @@ export function buildBottomMesh(
     waistRx,
     waistRz,
     minLegCenterOffsetX: body.legCenterOffsetXM,
+    footCenterOffsetX: body.footCenterOffsetXM,
     radialSegments: 24,
   });
 

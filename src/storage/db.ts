@@ -243,12 +243,20 @@ export async function deleteGarmentTransactional(garmentId: string): Promise<{
  */
 export async function sweepOrphanBlobs(gracePeriodMs = 60_000): Promise<number> {
   const db = await getAtelierDb();
-  const tx = db.transaction(['garments', 'blobs'], 'readwrite');
-  const garments = await tx.objectStore('garments').getAll();
+  const tx = db.transaction(['garments', 'profiles', 'blobs'], 'readwrite');
+  const [garments, profiles] = await Promise.all([
+    tx.objectStore('garments').getAll(),
+    tx.objectStore('profiles').getAll(),
+  ]);
   const referenced = new Set<string>();
   for (const g of garments) {
     for (const key of collectGarmentBlobKeys(g)) {
       referenced.add(key);
+    }
+  }
+  for (const p of profiles) {
+    if (p.customMannequinBlobKey) {
+      referenced.add(p.customMannequinBlobKey);
     }
   }
 
