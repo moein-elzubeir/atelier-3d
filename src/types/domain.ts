@@ -124,6 +124,7 @@ export interface TextureRecipe {
   swatchBlobKey?: string;
   decalBlobKey?: string;
   cropRect?: NormalizedRect;
+  decalCropRect?: NormalizedRect;
 }
 
 export interface GarmentStylingOptions {

@@ -1,4 +1,4 @@
-import type { ProviderCallArgs } from './gemini';
+import { DEFAULT_LLM_TIMEOUT_MS, type ProviderCallArgs } from './gemini';
 
 /**
  * Anthropic Messages REST adapter:
@@ -21,33 +21,48 @@ export async function callAnthropicStructured(args: ProviderCallArgs): Promise<u
     { type: 'text', text: args.userPrompt },
   ];
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': args.apiKey,
-      'anthropic-version': '2023-06-01',
-      'anthropic-dangerous-direct-browser-access': 'true',
-    },
-    body: JSON.stringify({
-      model: args.model,
-      max_tokens: 2048,
-      temperature: 0.1,
-      system: args.systemPrompt,
-      tools: [
-        {
-          name: args.schemaName,
-          description: 'Return structured garment specification JSON.',
-          input_schema: args.jsonSchema,
-        },
-      ],
-      tool_choice: {
-        type: 'tool',
-        name: args.schemaName,
+  const controller = new AbortController();
+  const timeoutMs = args.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': args.apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
       },
-      messages: [{ role: 'user', content: userContent }],
-    }),
-  });
+      body: JSON.stringify({
+        model: args.model,
+        max_tokens: 4096,
+        temperature: 0.1,
+        system: args.systemPrompt,
+        tools: [
+          {
+            name: args.schemaName,
+            description: 'Return structured garment specification JSON.',
+            input_schema: args.jsonSchema,
+          },
+        ],
+        tool_choice: {
+          type: 'tool',
+          name: args.schemaName,
+        },
+        messages: [{ role: 'user', content: userContent }],
+      }),
+    });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error(`Anthropic API request timed out after ${timeoutMs}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');

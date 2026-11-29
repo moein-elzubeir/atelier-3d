@@ -33,10 +33,52 @@ export function loftRingsToGeometry(
   options: LoftOptions = {},
 ): THREE.BufferGeometry {
   const segs = Math.max(8, options.radialSegments ?? 36);
-  const startAngle = options.startAngle ?? 0;
-  const endAngle = options.endAngle ?? Math.PI * 2;
+  const uvMode = options.uvMode ?? 'cylindrical_tile';
+  const hasCustomSpan = options.startAngle !== undefined || options.endAngle !== undefined;
+  const defaultStart = uvMode === 'front_back_atlas' ? -Math.PI / 2 : 0;
+  const defaultEnd = uvMode === 'front_back_atlas' ? Math.PI * 1.5 : Math.PI * 2;
+  const startAngle = hasCustomSpan ? (options.startAngle ?? 0) : defaultStart;
+  const endAngle = hasCustomSpan ? (options.endAngle ?? Math.PI * 2) : defaultEnd;
   const closedLoop = options.closedLoop ?? Math.abs(endAngle - startAngle - Math.PI * 2) < 1e-4;
   const invert = options.invertWinding ?? false;
+
+  // For open-front arcs crossing the left-side atlas seam (theta = 3*PI/2 = -PI/2),
+  // split cleanly at the seam so front-left maps to [0..uLeft] and front-right..back maps to [uRight..1]
+  // without UV wraparound artifacts.
+  const seamAngle = Math.PI * 1.5;
+  if (
+    uvMode === 'front_back_atlas' &&
+    !closedLoop &&
+    startAngle < seamAngle - 1e-5 &&
+    endAngle > seamAngle + 1e-5
+  ) {
+    const totalSpan = Math.max(1e-4, endAngle - startAngle);
+    const spanA = seamAngle - startAngle;
+    const segsA = Math.max(8, Math.round(segs * (spanA / totalSpan)));
+    const segsB = Math.max(4, segs - segsA);
+    const partA = loftRingsToGeometry(rings, {
+      ...options,
+      radialSegments: segsA,
+      startAngle,
+      endAngle: seamAngle,
+      closedLoop: false,
+      capTop: false,
+      capBottom: false,
+    });
+    const partB = loftRingsToGeometry(rings, {
+      ...options,
+      radialSegments: segsB,
+      startAngle: -Math.PI / 2,
+      endAngle: endAngle - Math.PI * 2,
+      closedLoop: false,
+      capTop: false,
+      capBottom: false,
+    });
+    return mergeGeometriesWithGroups([
+      { geometry: partA, materialIndex: 0 },
+      { geometry: partB, materialIndex: 0 },
+    ]);
+  }
 
   const positions: number[] = [];
   const uvs: number[] = [];
@@ -54,14 +96,27 @@ export function loftRingsToGeometry(
 
     for (let s = 0; s <= segs; s++) {
       const frac = s / segs;
-      const theta = closedLoop && s === segs ? startAngle : startAngle + (endAngle - startAngle) * frac;
+      const thetaRaw = startAngle + (endAngle - startAngle) * frac;
+      const theta = closedLoop && s === segs ? startAngle : thetaRaw;
       const rScale = ring.rMod ? ring.rMod(theta) : 1;
       const x = (ring.xOffset ?? 0) + Math.sin(theta) * ring.rx * rScale;
       const z = (ring.zOffset ?? 0) + Math.cos(theta) * ring.rz * rScale;
       const y = ring.y + (ring.yMod ? ring.yMod(theta) : 0);
 
+      let u: number;
+      if (uvMode === 'front_back_atlas') {
+        if (closedLoop && !hasCustomSpan) {
+          // startAngle = -PI/2 -> u = 0, theta = 0 (front) -> u = 0.25, theta = PI (back) -> u = 0.75
+          u = frac;
+        } else {
+          u = (thetaRaw + Math.PI / 2) / (Math.PI * 2);
+        }
+      } else {
+        u = frac;
+      }
+
       positions.push(x, y, z);
-      uvs.push(Math.min(1, Math.max(0, frac)), v);
+      uvs.push(Math.min(1, Math.max(0, u)), v);
     }
   }
 
@@ -91,9 +146,10 @@ export function loftRingsToGeometry(
       const i0 = s;
       const i1 = s + 1;
       if (!invert) {
-        indices.push(centerIdx, i0, i1);
-      } else {
+        // Outward downward (-Y) winding
         indices.push(centerIdx, i1, i0);
+      } else {
+        indices.push(centerIdx, i0, i1);
       }
     }
   }
@@ -108,9 +164,10 @@ export function loftRingsToGeometry(
       const i0 = baseRow + s;
       const i1 = baseRow + s + 1;
       if (!invert) {
-        indices.push(centerIdx, i1, i0);
-      } else {
+        // Outward upward (+Y) winding
         indices.push(centerIdx, i0, i1);
+      } else {
+        indices.push(centerIdx, i1, i0);
       }
     }
   }
@@ -144,6 +201,7 @@ export function buildDualShellOpenFront(
     endAngle,
     closedLoop: false,
     invertWinding: false,
+    uvMode: 'front_back_atlas',
   });
 
   const innerRings: LoftRing[] = rings.map((r) => ({
@@ -158,6 +216,7 @@ export function buildDualShellOpenFront(
     endAngle,
     closedLoop: false,
     invertWinding: true,
+    uvMode: 'front_back_atlas',
   });
 
   // Build closed placket & hem/top edge rim strips connecting outer and inner boundaries
@@ -209,7 +268,7 @@ export function buildDualShellOpenFront(
     );
   }
 
-  // Bottom hem rim strip
+  // Bottom hem rim strip (outward -Y)
   const firstOuter = rings[0]!;
   const firstInner = innerRings[0]!;
   for (let s = 0; s < radialSegments; s++) {
@@ -220,6 +279,20 @@ export function buildDualShellOpenFront(
       samplePt(firstInner, t0),
       samplePt(firstInner, t1),
       samplePt(firstOuter, t1),
+    );
+  }
+
+  // Top / collar-edge rim strip (outward +Y)
+  const lastOuter = rings[rings.length - 1]!;
+  const lastInner = innerRings[innerRings.length - 1]!;
+  for (let s = 0; s < radialSegments; s++) {
+    const t0 = startAngle + ((endAngle - startAngle) * s) / radialSegments;
+    const t1 = startAngle + ((endAngle - startAngle) * (s + 1)) / radialSegments;
+    pushRimQuad(
+      samplePt(lastOuter, t0),
+      samplePt(lastOuter, t1),
+      samplePt(lastInner, t1),
+      samplePt(lastInner, t0),
     );
   }
 
@@ -303,7 +376,8 @@ export function buildLimbTube(params: {
     positions.push(center.x, center.y, center.z);
     uvs.push(0.5, 0);
     for (let s = 0; s < segs; s++) {
-      indices.push(cIdx, s, s + 1);
+      // Outward (-dir) winding
+      indices.push(cIdx, s + 1, s);
     }
   }
 
@@ -315,7 +389,8 @@ export function buildLimbTube(params: {
     positions.push(center.x, center.y, center.z);
     uvs.push(0.5, 1);
     for (let s = 0; s < segs; s++) {
-      indices.push(cIdx, base + s + 1, base + s);
+      // Outward (+dir) winding
+      indices.push(cIdx, base + s, base + s + 1);
     }
   }
 

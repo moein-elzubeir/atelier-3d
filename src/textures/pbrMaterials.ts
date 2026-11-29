@@ -110,6 +110,13 @@ export function getFabricBumpTexture(fabric: FabricMaterial): THREE.DataTexture 
   return tex;
 }
 
+export function disposeFabricBumpCache(): void {
+  for (const tex of bumpTextureCache.values()) {
+    tex.dispose();
+  }
+  bumpTextureCache.clear();
+}
+
 export function createFabricMaterial(params: {
   fabric: FabricMaterial;
   primaryHex: string;

@@ -2,6 +2,12 @@ import { getFootwearHeelElevationCm } from '@/fit/easeTables';
 import { evaluateGarmentFit, type ParametricFitSolution } from '@/fit/fitEngine';
 import type { BodyProfile, GarmentItem, OutfitSlotName, OutfitSlotState } from '@/types/domain';
 import { computeBodyLandmarks } from './bodyLandmarks';
+import {
+  computeBottomWaistbandEnvelope,
+  computeDressRenderEnvelopeAtY,
+  computeTopRenderEnvelopeAtY,
+  computeTopVerticalBounds,
+} from './envelopes';
 import type { BodyLandmarks, LayerContext } from './types';
 
 export interface ResolvedOutfitItem {
@@ -64,6 +70,8 @@ export function resolveOutfitLayering(
   let activeBottomWaistRx: number | undefined;
   let activeBottomWaistRz: number | undefined;
   let baseTorsoFit: ParametricFitSolution | undefined;
+  let baseTorsoItem: GarmentItem | undefined;
+  let baseTorsoLayerContext: LayerContext | undefined;
   let baseTorsoLabel: string | undefined;
   let baseIsDress = false;
 
@@ -77,12 +85,10 @@ export function resolveOutfitLayering(
       const fit = evaluateGarmentFit(profile, bottomItem, slots.bottom.sizeLabel, {
         footwearHeelElevationCm: heelElevationCm,
       });
-      const waistY = body.crotchY + fit.geometryParams.riseM;
-      const waistRatio = fit.geometryParams.waistCircM / Math.max(0.4, profile.waistCm / 100);
-      const bodyAtWaist = body.sampleTorsoAtY(waistY);
-      activeBottomWaistbandY = waistY;
-      activeBottomWaistRx = Math.max(bodyAtWaist.rx + 0.005, bodyAtWaist.rx * waistRatio);
-      activeBottomWaistRz = Math.max(bodyAtWaist.rz + 0.005, bodyAtWaist.rz * waistRatio);
+      const env = computeBottomWaistbandEnvelope(body, fit);
+      activeBottomWaistbandY = env.waistbandY;
+      activeBottomWaistRx = env.waistRx;
+      activeBottomWaistRz = env.waistRz;
 
       items.push({
         slot: 'bottom',
@@ -104,7 +110,15 @@ export function resolveOutfitLayering(
     const fit = evaluateGarmentFit(profile, dressItem, dressState.sizeLabel, {
       footwearHeelElevationCm: heelElevationCm,
     });
+    const dressLayerContext: LayerContext = {
+      layerIndex: 0,
+      tucked: false,
+      openFront: false,
+      heelElevationM,
+    };
     baseTorsoFit = fit;
+    baseTorsoItem = dressItem;
+    baseTorsoLayerContext = dressLayerContext;
     baseTorsoLabel = dressItem.title;
     baseIsDress = true;
     items.push({
@@ -112,12 +126,7 @@ export function resolveOutfitLayering(
       item: dressItem,
       slotState: dressState,
       fit,
-      layerContext: {
-        layerIndex: 0,
-        tucked: false,
-        openFront: false,
-        heelElevationM,
-      },
+      layerContext: dressLayerContext,
     });
   } else if (slots.top) {
     // 3b. Top
@@ -126,30 +135,33 @@ export function resolveOutfitLayering(
       const fit = evaluateGarmentFit(profile, topItem, slots.top.sizeLabel, {
         footwearHeelElevationCm: heelElevationCm,
       });
-      baseTorsoFit = fit;
-      baseTorsoLabel = topItem.title;
       const tucked = slots.top.tucked ?? topItem.defaultStylingOptions.tucked ?? false;
       const openFront = slots.top.openFront ?? topItem.defaultStylingOptions.openFront ?? false;
+      const topLayerContext: LayerContext = {
+        layerIndex: 0,
+        tucked,
+        openFront,
+        activeBottomWaistbandY,
+        activeBottomWaistRx,
+        activeBottomWaistRz,
+        heelElevationM,
+      };
+      baseTorsoFit = fit;
+      baseTorsoItem = topItem;
+      baseTorsoLayerContext = topLayerContext;
+      baseTorsoLabel = topItem.title;
 
       items.push({
         slot: 'top',
         item: topItem,
         slotState: slots.top,
         fit,
-        layerContext: {
-          layerIndex: 0,
-          tucked,
-          openFront,
-          activeBottomWaistbandY,
-          activeBottomWaistRx,
-          activeBottomWaistRz,
-          heelElevationM,
-        },
+        layerContext: topLayerContext,
       });
     }
   }
 
-  // 4. Outerwear (receives base top/dress radial envelope + reports layering conflicts)
+  // 4. Outerwear (receives exact rendered base top/dress radial envelope + reports layering conflicts)
   if (slots.outerwear) {
     const outerItem = garmentsById.get(slots.outerwear.itemId);
     if (outerItem) {
@@ -166,24 +178,40 @@ export function resolveOutfitLayering(
         slots.outerwear.openFront ?? outerItem.defaultStylingOptions.openFront ?? true;
 
       const underLayerTorsoAtY = (y: number): { rx: number; rz: number } => {
-        const bodyRing = body.sampleTorsoAtY(y);
-        // Base skin clearance
-        let rx = bodyRing.rx + 0.006;
-        let rz = bodyRing.rz + 0.006;
-        if (baseTorsoFit) {
-          const chestScale = Math.max(1.03, baseTorsoFit.geometryParams.chestCircM / (profile.chestCm / 100));
-          const hipScale = Math.max(1.03, baseTorsoFit.geometryParams.hipCircM / (profile.hipCm / 100));
-          const skirtSweepR = baseIsDress
-            ? Math.max(hipScale * bodyRing.rx, baseTorsoFit.geometryParams.hemCircM / (2 * Math.PI))
-            : bodyRing.rx * chestScale;
+        const bodyRing = body.sampleTorsoAtY(Math.max(body.crotchY, y));
+        let rx =
+          y >= body.crotchY
+            ? bodyRing.rx + 0.006
+            : body.legCenterOffsetXM + body.thighRadiusM + 0.006;
+        let rz = y >= body.crotchY ? bodyRing.rz + 0.006 : body.thighRadiusM + 0.006;
 
-          if (y < body.waistY && baseIsDress) {
-            const t = Math.min(1, Math.max(0, (body.waistY - y) / Math.max(0.25, baseTorsoFit.geometryParams.lengthM * 0.55)));
-            rx = Math.max(rx, bodyRing.rx * hipScale * (1 - t) + skirtSweepR * t + 0.006);
-            rz = Math.max(rz, bodyRing.rz * hipScale * (1 - t) + skirtSweepR * 0.88 * t + 0.006);
+        if (baseTorsoFit && baseTorsoItem && baseTorsoLayerContext) {
+          if (baseIsDress) {
+            const hpsY = body.shoulderY + 0.012;
+            const dressHemY = Math.max(body.floorY + 0.025, hpsY - baseTorsoFit.geometryParams.lengthM);
+            if (y >= dressHemY - 0.01) {
+              const dressEnv = computeDressRenderEnvelopeAtY(body, baseTorsoFit, baseTorsoItem, y);
+              rx = Math.max(rx, dressEnv.rx);
+              rz = Math.max(rz, dressEnv.rz);
+            }
           } else {
-            rx = Math.max(rx, bodyRing.rx * chestScale + 0.006);
-            rz = Math.max(rz, bodyRing.rz * chestScale + 0.006);
+            const bounds = computeTopVerticalBounds(
+              body,
+              baseTorsoFit,
+              baseTorsoItem,
+              baseTorsoLayerContext,
+            );
+            if (y >= bounds.effectiveHemY - 0.01) {
+              const topEnv = computeTopRenderEnvelopeAtY(
+                body,
+                baseTorsoFit,
+                baseTorsoItem,
+                baseTorsoLayerContext,
+                y,
+              );
+              rx = Math.max(rx, topEnv.rx);
+              rz = Math.max(rz, topEnv.rz);
+            }
           }
         }
         return { rx, rz };

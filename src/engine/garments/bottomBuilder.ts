@@ -1,6 +1,7 @@
 import type { ParametricFitSolution } from '@/fit/fitEngine';
 import type { GarmentItem } from '@/types/domain';
 import { circumferenceToEllipseRadii } from '../bodyLandmarks';
+import { computeBottomWaistbandEnvelope } from '../envelopes';
 import { buildYSaddleLowerBody, loftRingsToGeometry, type LoftRing } from '../meshUtils';
 import type { BodyLandmarks, GarmentMeshOutput, LayerContext } from '../types';
 
@@ -17,16 +18,10 @@ export function buildBottomMesh(
 ): GarmentMeshOutput {
   const gp = fit.geometryParams;
   const clearanceM = 0.0055;
-  const waistbandY = Math.min(body.chestY - 0.05, body.crotchY + gp.riseM);
+  const { waistbandY, waistRx, waistRz } = computeBottomWaistbandEnvelope(body, fit);
 
-  const bodyAtWaist = body.sampleTorsoAtY(waistbandY);
   const bodyAtHip = body.sampleTorsoAtY(body.hipY);
-
-  const waistSpec = circumferenceToEllipseRadii(gp.waistCircM, 0.75);
   const hipSpec = circumferenceToEllipseRadii(gp.hipCircM, 0.73);
-
-  const waistRx = Math.max(bodyAtWaist.rx + clearanceM, waistSpec.rx);
-  const waistRz = Math.max(bodyAtWaist.rz + clearanceM, waistSpec.rz);
   const hipRx = Math.max(bodyAtHip.rx + clearanceM + 0.002, hipSpec.rx);
   const hipRz = Math.max(bodyAtHip.rz + clearanceM + 0.002, hipSpec.rz);
 

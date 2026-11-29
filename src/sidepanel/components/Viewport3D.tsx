@@ -9,8 +9,10 @@ import { buildMannequinGeometry } from '@/engine/mannequinBuilder';
 import { defaultMeshRegistry } from '@/engine/registry';
 import type { BodyLandmarks, GarmentMeshOutput } from '@/engine/types';
 import type { ZoneFitStatus } from '@/fit/fitEngine';
+import { disposeFabricBumpCache } from '@/textures/pbrMaterials';
 import {
   buildGarmentMaterials,
+  computeTextureCacheKey,
   sharedTextureCache,
   type BuiltGarmentMaterials,
 } from '@/textures/texturePipeline';
@@ -50,6 +52,15 @@ function MannequinMesh({ body, skinToneHex }: { body: BodyLandmarks; skinToneHex
   );
 }
 
+function disposeBuiltMaterials(mats: BuiltGarmentMaterials | null): void {
+  if (!mats) return;
+  mats.outerMaterial.dispose();
+  mats.liningMaterial.dispose();
+  if (mats.cacheKey) {
+    sharedTextureCache.release(mats.cacheKey);
+  }
+}
+
 function GarmentMeshItem({
   body,
   resolved,
@@ -64,9 +75,23 @@ function GarmentMeshItem({
   const [meshOut, setMeshOut] = useState<GarmentMeshOutput | null>(null);
   const [materials, setMaterials] = useState<BuiltGarmentMaterials | null>(null);
 
+  const liveMeshRef = useRef<GarmentMeshOutput | null>(null);
+  const liveMatsRef = useRef<BuiltGarmentMaterials | null>(null);
+  const latestItemRef = useRef(resolved.item);
+  latestItemRef.current = resolved.item;
+
+  // Dispose active geometry & materials only on unmount
+  useEffect(() => {
+    return () => {
+      liveMeshRef.current?.geometry.dispose();
+      liveMeshRef.current = null;
+      disposeBuiltMaterials(liveMatsRef.current);
+      liveMatsRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    let built: GarmentMeshOutput | null = null;
     defaultMeshRegistry
       .buildGarment(body, resolved.fit, resolved.item, resolved.layerContext)
       .then((res) => {
@@ -74,43 +99,43 @@ function GarmentMeshItem({
           res.geometry.dispose();
           return;
         }
-        built = res;
+        const prev = liveMeshRef.current;
+        liveMeshRef.current = res;
         setMeshOut(res);
+        // Dispose previous geometry strictly after swapping in replacement
+        prev?.geometry.dispose();
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
-      built?.geometry.dispose();
     };
   }, [body, resolved]);
 
+  const textureKey = computeTextureCacheKey(resolved.item);
+  const liningHex = resolved.item.texture.liningHex ?? '';
+
   useEffect(() => {
     let cancelled = false;
-    let builtMats: BuiltGarmentMaterials | null = null;
 
-    buildGarmentMaterials(resolved.item, sharedTextureCache)
+    buildGarmentMaterials(latestItemRef.current, sharedTextureCache)
       .then((res) => {
         if (cancelled) {
-          res.outerMaterial.dispose();
-          res.liningMaterial.dispose();
-          if (res.cacheKey) sharedTextureCache.release(res.cacheKey);
+          disposeBuiltMaterials(res);
           return;
         }
-        builtMats = res;
+        const prev = liveMatsRef.current;
+        liveMatsRef.current = res;
         setMaterials(res);
+        // Dispose previous materials strictly after swapping in replacement
+        disposeBuiltMaterials(prev);
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
-      if (builtMats) {
-        builtMats.outerMaterial.dispose();
-        builtMats.liningMaterial.dispose();
-        if (builtMats.cacheKey) sharedTextureCache.release(builtMats.cacheKey);
-      }
     };
-  }, [resolved.item]);
+  }, [textureKey, liningHex]);
 
   const heatmapMat = useMemo(() => {
     if (!showFitHeatmap) return null;
@@ -182,6 +207,12 @@ export function Viewport3D() {
     controlsRef.current?.reset();
   };
 
+  const handleRecoverContext = () => {
+    sharedTextureCache.disposeAll();
+    disposeFabricBumpCache();
+    setContextLost(false);
+  };
+
   return (
     <div
       data-testid="viewport-3d"
@@ -192,7 +223,7 @@ export function Viewport3D() {
           <p className="text-xs text-amber-300">WebGL context was lost.</p>
           <button
             type="button"
-            onClick={() => setContextLost(false)}
+            onClick={handleRecoverContext}
             className="mt-2 rounded-md bg-zinc-800 px-3 py-1.5 text-xs text-zinc-100 hover:bg-zinc-700"
           >
             Reload 3D Canvas
@@ -208,6 +239,8 @@ export function Viewport3D() {
           onCreated={({ gl }) => {
             gl.domElement.addEventListener('webglcontextlost', (e) => {
               e.preventDefault();
+              sharedTextureCache.disposeAll();
+              disposeFabricBumpCache();
               setContextLost(true);
             });
           }}

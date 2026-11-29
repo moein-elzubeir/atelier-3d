@@ -13,13 +13,16 @@ export interface ProviderCallArgs {
   images: LlmImageInput[];
   jsonSchema: Record<string, unknown>;
   schemaName: string;
+  timeoutMs?: number;
 }
+
+export const DEFAULT_LLM_TIMEOUT_MS = 45_000;
 
 /**
  * Gemini REST adapter:
  *   - Passes key strictly via `x-goog-api-key` header (never `?key=` URL query string)
  *   - Enforces structured JSON via `responseMimeType` + `responseSchema`
- *   - Disables thinking budget on Flash models to avoid 20-40s latency
+ *   - Disables thinking budget strictly on Gemini 2.5 Flash models to avoid 20-40s latency
  */
 export async function callGeminiStructured(args: ProviderCallArgs): Promise<unknown> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(args.model)}:generateContent`;
@@ -39,22 +42,37 @@ export async function callGeminiStructured(args: ProviderCallArgs): Promise<unkn
     responseSchema: toGeminiSchema(args.jsonSchema),
     temperature: 0.1,
   };
-  if (args.model.toLowerCase().includes('flash')) {
+  if (/gemini-2\.5.*flash/i.test(args.model)) {
     generationConfig['thinkingConfig'] = { thinkingBudget: 0 };
   }
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': args.apiKey,
-    },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: args.systemPrompt }] },
-      contents: [{ role: 'user', parts }],
-      generationConfig,
-    }),
-  });
+  const controller = new AbortController();
+  const timeoutMs = args.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': args.apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: args.systemPrompt }] },
+        contents: [{ role: 'user', parts }],
+        generationConfig,
+      }),
+    });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error(`Gemini API request timed out after ${timeoutMs}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');

@@ -10,7 +10,12 @@ import {
   runSizeGuideExtraction,
   testLlmConnection,
 } from '@/llm/client';
-import { buildGarmentItemFromExtraction, normalizeExtractedSizes } from '@/llm/normalizer';
+import {
+  buildGarmentItemFromExtraction,
+  mergeSizeMeasurements,
+  normalizeExtractedSizes,
+  pickStrongerMeasurementSource,
+} from '@/llm/normalizer';
 import { buildGarmentExtractionPrompt, buildSizeGuidePrompt } from '@/llm/prompt';
 import type {
   CaptureTabResponse,
@@ -59,18 +64,26 @@ function normalizeUrlForMatch(rawUrl: string): string {
   }
 }
 
+/** Synchronous in-memory lock closing the TOCTOU window before chrome.storage.session updates. */
+let swCaptureLock = false;
+
 async function handleCaptureActiveTab(
   windowId: number,
   tabId: number,
 ): Promise<CaptureTabResponse> {
-  const currentJob = await getCaptureJobState();
-  if (isCaptureInFlight(currentJob)) {
+  if (swCaptureLock) {
     return { ok: false, error: 'A capture is already running. Please wait a moment.' };
   }
+  swCaptureLock = true;
+  try {
+    const currentJob = await getCaptureJobState();
+    if (isCaptureInFlight(currentJob)) {
+      return { ok: false, error: 'A capture is already running. Please wait a moment.' };
+    }
 
-  const tab = await chrome.tabs.get(tabId);
-  const urlError = validateCapturableUrl(tab.url);
-  if (urlError) return { ok: false, error: urlError };
+    const tab = await chrome.tabs.get(tabId);
+    const urlError = validateCapturableUrl(tab.url);
+    if (urlError) return { ok: false, error: urlError };
 
   const settings = await loadSettings();
   const apiKey = getActiveApiKey(settings);
@@ -180,6 +193,9 @@ async function handleCaptureActiveTab(
     });
     return { ok: false, error };
   }
+  } finally {
+    swCaptureLock = false;
+  }
 }
 
 async function handleSnapSizeGuide(
@@ -188,19 +204,24 @@ async function handleSnapSizeGuide(
   garmentId: string,
   forceDifferentUrl = false,
 ): Promise<SnapSizeGuideResponse> {
-  const currentJob = await getCaptureJobState();
-  if (isCaptureInFlight(currentJob)) {
+  if (swCaptureLock) {
     return { ok: false, error: 'A capture is already running. Please wait a moment.' };
   }
+  swCaptureLock = true;
+  try {
+    const currentJob = await getCaptureJobState();
+    if (isCaptureInFlight(currentJob)) {
+      return { ok: false, error: 'A capture is already running. Please wait a moment.' };
+    }
 
-  const garment = await getGarment(garmentId);
-  if (!garment) {
-    return { ok: false, error: 'Target garment not found in wardrobe.' };
-  }
+    const garment = await getGarment(garmentId);
+    if (!garment) {
+      return { ok: false, error: 'Target garment not found in wardrobe.' };
+    }
 
-  const tab = await chrome.tabs.get(tabId);
-  const urlError = validateCapturableUrl(tab.url);
-  if (urlError) return { ok: false, error: urlError };
+    const tab = await chrome.tabs.get(tabId);
+    const urlError = validateCapturableUrl(tab.url);
+    if (urlError) return { ok: false, error: urlError };
 
   if (
     !forceDifferentUrl &&
@@ -240,7 +261,9 @@ async function handleSnapSizeGuide(
     });
 
     const [screenshotDataUrl, frameResults] = await Promise.all([
-      chrome.tabs.captureVisibleTab(windowId, { format: 'png' }),
+      tab.active
+        ? chrome.tabs.captureVisibleTab(windowId, { format: 'png' }).catch(() => null)
+        : Promise.resolve(null),
       chrome.scripting
         .executeScript({
           target: { tabId, allFrames: true },
@@ -256,12 +279,18 @@ async function handleSnapSizeGuide(
           Boolean(m && (m.tableText.length > 0 || m.modalText.length > 0)),
       );
 
-    const pngBase64 = await dataUrlToPngBase64(screenshotDataUrl);
+    if (!screenshotDataUrl && modals.length === 0) {
+      throw new Error('Could not capture visible tab screenshot or detect an open Size Guide modal.');
+    }
+
+    const images = screenshotDataUrl
+      ? [{ mimeType: 'image/png' as const, base64: await dataUrlToPngBase64(screenshotDataUrl, 1600) }]
+      : [];
     const prompt = buildSizeGuidePrompt(garment.title, modals);
     const rawSizes = await runSizeGuideExtraction(
       { provider: settings.provider, model, apiKey },
       prompt,
-      [{ mimeType: 'image/png', base64: pngBase64 }],
+      images,
     );
 
     const { sizes, notes } = normalizeExtractedSizes(rawSizes, garment.category);
@@ -269,13 +298,19 @@ async function handleSnapSizeGuide(
       throw new Error('No size chart rows found in screenshot or modal.');
     }
 
+    const mergedSizes = mergeSizeMeasurements(garment.sizes, sizes);
+    const nextMeasurementSource = pickStrongerMeasurementSource(
+      garment.measurementSource,
+      rawSizes.measurementSource,
+    );
+
     const updated = {
       ...garment,
-      sizes,
-      measurementSource: rawSizes.measurementSource,
-      defaultSizeLabel: sizes.some((s) => s.sizeLabel === garment.defaultSizeLabel)
+      sizes: mergedSizes,
+      measurementSource: nextMeasurementSource,
+      defaultSizeLabel: mergedSizes.some((s) => s.sizeLabel === garment.defaultSizeLabel)
         ? garment.defaultSizeLabel
-        : sizes[Math.floor(sizes.length / 2)]!.sizeLabel,
+        : mergedSizes[Math.floor(mergedSizes.length / 2)]!.sizeLabel,
       notes: Array.from(new Set([...(garment.notes ?? []), ...notes])),
     };
     await saveGarment(updated);
@@ -301,6 +336,9 @@ async function handleSnapSizeGuide(
       error,
     });
     return { ok: false, error };
+  }
+  } finally {
+    swCaptureLock = false;
   }
 }
 

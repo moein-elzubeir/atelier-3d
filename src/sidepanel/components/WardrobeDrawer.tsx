@@ -1,6 +1,7 @@
 import { Check, ExternalLink, Trash2 } from 'lucide-react';
-import { useState } from 'react';
-import { isSafeHttpUrl, type GarmentCategory } from '@/types/domain';
+import { useEffect, useState } from 'react';
+import { getBlob } from '@/storage/db';
+import { isSafeHttpUrl, type GarmentCategory, type GarmentItem } from '@/types/domain';
 import { useStudioStore } from '../store/studioStore';
 
 const CATEGORIES: Array<{ id: 'all' | GarmentCategory; label: string }> = [
@@ -11,6 +12,53 @@ const CATEGORIES: Array<{ id: 'all' | GarmentCategory; label: string }> = [
   { id: 'outerwear', label: 'Outerwear' },
   { id: 'footwear', label: 'Shoes' },
 ];
+
+function GarmentThumbnail({ item }: { item: GarmentItem }) {
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const blobKey = item.thumbnailBlobKey;
+
+  useEffect(() => {
+    if (!blobKey) {
+      setThumbUrl(null);
+      return;
+    }
+    let cancelled = false;
+    let createdUrl: string | null = null;
+    getBlob(blobKey)
+      .then((rec) => {
+        if (cancelled || !rec) return;
+        createdUrl = URL.createObjectURL(rec.blob);
+        setThumbUrl(createdUrl);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [blobKey]);
+
+  if (thumbUrl) {
+    return (
+      <img
+        src={thumbUrl}
+        alt={item.title}
+        data-testid={`wardrobe-thumb-${item.id}`}
+        className="h-10 w-10 shrink-0 rounded-md border border-zinc-700 object-cover"
+      />
+    );
+  }
+
+  return (
+    <div
+      data-testid={`wardrobe-swatch-${item.id}`}
+      className="h-10 w-10 shrink-0 rounded-md border border-zinc-700"
+      style={{ backgroundColor: item.texture.primaryHex }}
+    />
+  );
+}
 
 export function WardrobeDrawer() {
   const garments = useStudioStore((s) => s.garments);
@@ -67,10 +115,7 @@ export function WardrobeDrawer() {
                     : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700'
                 }`}
               >
-                <div
-                  className="h-10 w-10 shrink-0 rounded-md border border-zinc-700"
-                  style={{ backgroundColor: item.texture.primaryHex }}
-                />
+                <GarmentThumbnail item={item} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[10px] font-medium uppercase tracking-wider text-zinc-400">
                     {item.brand} · {item.subType.replace('_', ' ')}
@@ -114,6 +159,7 @@ export function WardrobeDrawer() {
 
                   <button
                     type="button"
+                    data-testid={`delete-garment-${item.id}`}
                     onClick={() => removeGarment(item.id)}
                     title="Delete item"
                     className="rounded p-1 text-zinc-500 hover:bg-red-950/60 hover:text-red-300"

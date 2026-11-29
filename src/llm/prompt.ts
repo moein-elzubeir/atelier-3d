@@ -1,7 +1,9 @@
 import type { ModalTableSnapshot, PageSnapshot } from '@/capture/domExtractor';
 
 function generateFenceNonce(): string {
-  return Math.random().toString(36).slice(2, 10);
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export const SYSTEM_EXTRACTION_PROMPT = [
@@ -13,6 +15,7 @@ export const SYSTEM_EXTRACTION_PROMPT = [
   '3. Distinguish garment measurements ("exact_garment") from body-size conversion charts ("body_chart_estimated"). If no measurement table exists, use "fit_intent_default" and still populate sizeLabel rows from available sizes.',
   '4. Distinguish center-back (CB) sleeve specs (measured from center of neck to cuff, typically >78cm) from shoulder-seam-to-cuff specs via sleeveMeasureStyle.',
   '5. For images indexed 0..N-1: only set bestFlatLayImageIndex if an image is a clean, straight-on flat-lay or ghost-mannequin shot on a studio background; otherwise set it to null and pick bestSwatchImageIndex + swatchCropHint (an unobstructed fabric patch).',
+  '6. When patternType is "graphic" and a distinct chest artwork/logo is visible, set graphicDecalCropHint to its tight normalized bounding box [x, y, w, h]; otherwise set graphicDecalCropHint to null.',
 ].join('\n');
 
 export function buildGarmentExtractionPrompt(snapshot: PageSnapshot, imageCount: number): string {
@@ -44,12 +47,16 @@ export function buildSizeGuidePrompt(
 ): string {
   const nonce = generateFenceNonce();
   const tag = `untrusted_page_data_${nonce}`;
+  const payload = {
+    itemTitle,
+    modals,
+  };
   return [
-    `Read the attached Size Guide screenshot and any scraped modal/iframe table text inside <${tag}> for "${itemTitle}".`,
+    `Read the attached Size Guide screenshot and any scraped modal/iframe table text inside <${tag}>.`,
     'Extract all size rows, detected unit (cm or in), whether width columns are flat-lay half measurements or full circumferences, and whether measurements are garment specs or body-size ranges.',
     'Set unstated fields to null. NEVER invent measurements.',
     `<${tag}>`,
-    JSON.stringify(modals),
+    JSON.stringify(payload),
     `</${tag}>`,
   ].join('\n');
 }

@@ -3,9 +3,69 @@ import {
   isSafeHttpUrl,
   type GarmentCategory,
   type GarmentItem,
+  type MeasurementSource,
   type SizeMeasurementsCm,
 } from '@/types/domain';
 import type { RawGarmentExtraction, RawSizeGuideExtraction } from './schemas';
+
+const MEASUREMENT_SOURCE_RANK: Record<MeasurementSource, number> = {
+  fit_intent_default: 0,
+  body_chart_estimated: 1,
+  exact_garment: 2,
+  manual: 3,
+};
+
+/**
+ * Returns the higher-confidence measurement source between existing and incoming data
+ * so a partial or fallback size-guide snap never downgrades exact or manual measurements.
+ */
+export function pickStrongerMeasurementSource(
+  existing: MeasurementSource,
+  incoming: MeasurementSource,
+): MeasurementSource {
+  return MEASUREMENT_SOURCE_RANK[incoming] >= MEASUREMENT_SOURCE_RANK[existing]
+    ? incoming
+    : existing;
+}
+
+/**
+ * Merges incoming size-guide rows into existing rows case-insensitively by `sizeLabel`:
+ *   - Preserves existing rows omitted from a scrolled/partial size-guide snap
+ *   - Overlays only defined numeric/range fields from incoming onto matching rows
+ *   - Appends brand-new size rows from incoming in order
+ */
+export function mergeSizeMeasurements(
+  existing: SizeMeasurementsCm[],
+  incoming: SizeMeasurementsCm[],
+): SizeMeasurementsCm[] {
+  const result: SizeMeasurementsCm[] = existing.map((row) => ({ ...row }));
+  const indexByKey = new Map<string, number>();
+  result.forEach((row, idx) => {
+    indexByKey.set(row.sizeLabel.trim().toLowerCase(), idx);
+  });
+
+  for (const inc of incoming) {
+    const key = inc.sizeLabel.trim().toLowerCase();
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx === undefined) {
+      indexByKey.set(key, result.length);
+      result.push({ ...inc, sizeLabel: inc.sizeLabel.trim() });
+    } else {
+      const merged: SizeMeasurementsCm = { ...result[existingIdx]! };
+      const keys = Object.keys(inc) as Array<keyof SizeMeasurementsCm>;
+      for (const k of keys) {
+        if (k === 'sizeLabel') continue;
+        const val = inc[k];
+        if (val !== undefined) {
+          (merged as unknown as Record<string, unknown>)[k] = val;
+        }
+      }
+      result[existingIdx] = merged;
+    }
+  }
+
+  return result;
+}
 
 function toCm(val: number | null | undefined, unit: 'cm' | 'in'): number | undefined {
   if (val === null || val === undefined || !Number.isFinite(val) || val <= 0) return undefined;
@@ -143,6 +203,11 @@ export function buildGarmentItemFromExtraction(params: {
   const frontKey = pickBlob(params.raw.bestFlatLayImageIndex);
   const backKey = pickBlob(params.raw.bestBackImageIndex);
   const swatchKey = pickBlob(params.raw.bestSwatchImageIndex) ?? params.blobKeys[0];
+  const decalCropRect = params.raw.graphicDecalCropHint ?? undefined;
+  const decalBlobKey =
+    params.raw.patternType === 'graphic' && decalCropRect
+      ? (frontKey ?? swatchKey)
+      : undefined;
 
   // Default to reliable high-pass tiled_swatch; opt into flat_lay_projected only when clean flat-lay exists & pattern is graphic/textured
   const textureMode: GarmentItem['texture']['mode'] =
@@ -190,7 +255,9 @@ export function buildGarmentItemFromExtraction(params: {
       frontImageBlobKey: frontKey,
       backImageBlobKey: backKey,
       swatchBlobKey: swatchKey,
+      decalBlobKey,
       cropRect: params.raw.swatchCropHint ?? undefined,
+      decalCropRect,
     },
     notes,
   };
