@@ -118,4 +118,47 @@ describe('Local Vision LLM provider (Ollama / LM Studio)', () => {
       }),
     ).rejects.toThrow(/ollama pull qwen2\.5vl:7b/);
   });
+
+  it('automatically retries with 1 image and compact prompt when local context window overflows', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              message: 'request (5952 tokens) exceeds the available context size (4096 tokens)',
+            },
+          }),
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ choices: [{ message: { content: '{"ok": true}' } }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const out = await callLocalOpenAiStructured({
+      apiKey: '',
+      model: 'qwen2.5vl:7b',
+      baseUrl: 'http://localhost:11434/v1',
+      systemPrompt: 'sys',
+      userPrompt: 'x'.repeat(5000),
+      images: [
+        { mimeType: 'image/jpeg', base64: 'AAA' },
+        { mimeType: 'image/jpeg', base64: 'BBB' },
+      ],
+      jsonSchema: { type: 'object' },
+      schemaName: 'extract_garment',
+    });
+
+    expect(out).toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const retryBody = JSON.parse((fetchMock.mock.calls[1]![1] as RequestInit).body as string);
+    const retryUserContent = retryBody.messages[1].content as Array<{ type: string; text?: string }>;
+    expect(retryUserContent.filter((c) => c.type === 'image_url')).toHaveLength(1);
+    expect(retryUserContent[0]!.text!.length).toBeLessThanOrEqual(2400);
+  });
 });

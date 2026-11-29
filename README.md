@@ -27,7 +27,7 @@ npm run build
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm run test        # Vitest unit & integration suite (46 tests)
+npm run test        # Vitest unit & integration suite (47 tests)
 npm run build       # Production MV3 bundle -> dist/
 npm run test:e2e    # Playwright headless-new Chromium extension E2E test
 ```

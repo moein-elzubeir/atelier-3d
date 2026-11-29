@@ -99,6 +99,7 @@ export async function transcodeImageBlob(
   sourceUrl: string,
   maxEdge = 1024,
   cropRect?: { x: number; y: number; w: number; h: number; viewportW: number; viewportH: number },
+  llmMaxEdge = maxEdge,
 ): Promise<PreparedImage | null> {
   if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') {
     return null;
@@ -147,7 +148,24 @@ export async function transcodeImageBlob(
       storageMimeType = 'image/jpeg';
     }
 
-    const jpegBuf = await jpegBlob.arrayBuffer();
+    // Optionally downscale only the LLM vision copy (e.g. <=512px for local 4K-context models)
+    // while keeping the full 1024px WebP in IndexedDB for sharp 3D fabric textures.
+    let llmJpegBlob = jpegBlob;
+    if (llmMaxEdge < Math.max(outW, outH)) {
+      const llmScale = llmMaxEdge / Math.max(outW, outH);
+      const llmW = Math.max(32, Math.round(outW * llmScale));
+      const llmH = Math.max(32, Math.round(outH * llmScale));
+      const llmCanvas = new OffscreenCanvas(llmW, llmH);
+      const llmCtx = llmCanvas.getContext('2d');
+      if (llmCtx) {
+        llmCtx.fillStyle = '#ffffff';
+        llmCtx.fillRect(0, 0, llmW, llmH);
+        llmCtx.drawImage(canvas, 0, 0, llmW, llmH);
+        llmJpegBlob = await llmCanvas.convertToBlob({ type: 'image/jpeg', quality: 0.82 });
+      }
+    }
+
+    const jpegBuf = await llmJpegBlob.arrayBuffer();
     return {
       sourceUrl,
       llmBase64Jpeg: arrayBufferToBase64(jpegBuf),
@@ -174,6 +192,7 @@ export async function fetchCandidateImages(
   tabUrl: string,
   windowId: number,
   limit = 4,
+  llmMaxEdge = 1024,
 ): Promise<PreparedImage[]> {
   const tabOrigin = new URL(tabUrl).origin;
   const prepared: PreparedImage[] = [];
@@ -201,7 +220,7 @@ export async function fetchCandidateImages(
     }
 
     if (blob) {
-      const img = await transcodeImageBlob(blob, cand.url, 1024);
+      const img = await transcodeImageBlob(blob, cand.url, 1024, undefined, llmMaxEdge);
       if (img) {
         prepared.push(img);
         continue;
@@ -212,7 +231,7 @@ export async function fetchCandidateImages(
     if (cand.rect) {
       const shot = await getScreenshotBlob();
       if (shot) {
-        const cropped = await transcodeImageBlob(shot, cand.url, 1024, cand.rect);
+        const cropped = await transcodeImageBlob(shot, cand.url, 1024, cand.rect, llmMaxEdge);
         if (cropped) {
           prepared.push(cropped);
         }

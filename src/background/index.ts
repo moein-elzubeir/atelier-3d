@@ -131,11 +131,13 @@ async function handleCaptureActiveTab(
       message: 'Fetching product photos...',
     });
 
+    const isLocal = settings.provider === 'local';
     const preparedImages = await fetchCandidateImages(
       snapshot.candidateImages,
       snapshot.url,
       windowId,
       4,
+      isLocal ? 512 : 1024,
     );
 
     await setCaptureJobState({
@@ -147,7 +149,8 @@ async function handleCaptureActiveTab(
       message: `Extracting measurements via ${settings.provider}...`,
     });
 
-    const prompt = buildGarmentExtractionPrompt(snapshot, preparedImages.length);
+    const llmImages = isLocal ? preparedImages.slice(0, 2) : preparedImages;
+    const prompt = buildGarmentExtractionPrompt(snapshot, llmImages.length, isLocal);
     const extracted = await runGarmentExtraction(
       {
         provider: settings.provider,
@@ -156,7 +159,7 @@ async function handleCaptureActiveTab(
         baseUrl: settings.localBaseUrl,
       },
       prompt,
-      preparedImages.map((img) => ({
+      llmImages.map((img) => ({
         mimeType: 'image/jpeg',
         base64: img.llmBase64Jpeg,
       })),
@@ -293,10 +296,16 @@ async function handleSnapSizeGuide(
       throw new Error('Could not capture visible tab screenshot or detect an open Size Guide modal.');
     }
 
+    const isLocal = settings.provider === 'local';
     const images = screenshotDataUrl
-      ? [{ mimeType: 'image/png' as const, base64: await dataUrlToPngBase64(screenshotDataUrl, 1600) }]
+      ? [
+          {
+            mimeType: 'image/png' as const,
+            base64: await dataUrlToPngBase64(screenshotDataUrl, isLocal ? 960 : 1600),
+          },
+        ]
       : [];
-    const prompt = buildSizeGuidePrompt(garment.title, modals);
+    const prompt = buildSizeGuidePrompt(garment.title, modals, isLocal);
     const rawSizes = await runSizeGuideExtraction(
       {
         provider: settings.provider,
