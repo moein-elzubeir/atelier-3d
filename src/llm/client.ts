@@ -1,6 +1,7 @@
-import type { LlmProviderId } from '@/storage/settings';
+import { requiresApiKey, type LlmProviderId } from '@/storage/settings';
 import { callAnthropicStructured } from './providers/anthropic';
 import { callGeminiStructured, type LlmImageInput } from './providers/gemini';
+import { callLocalOpenAiStructured } from './providers/local';
 import { callOpenAiStructured } from './providers/openai';
 import {
   GARMENT_EXTRACTION_JSON_SCHEMA,
@@ -16,6 +17,7 @@ export interface LlmClientConfig {
   provider: LlmProviderId;
   model: string;
   apiKey: string;
+  baseUrl?: string;
 }
 
 async function dispatchStructured(
@@ -25,12 +27,13 @@ async function dispatchStructured(
   jsonSchema: Record<string, unknown>,
   schemaName: string,
 ): Promise<unknown> {
-  if (!config.apiKey.trim()) {
+  if (requiresApiKey(config.provider) && !config.apiKey.trim()) {
     throw new Error(`Missing API key for ${config.provider}. Add your key in Settings.`);
   }
   const args = {
     apiKey: config.apiKey.trim(),
     model: config.model.trim(),
+    baseUrl: config.baseUrl?.trim(),
     systemPrompt: SYSTEM_EXTRACTION_PROMPT,
     userPrompt,
     images,
@@ -45,6 +48,8 @@ async function dispatchStructured(
       return callOpenAiStructured(args);
     case 'anthropic':
       return callAnthropicStructured(args);
+    case 'local':
+      return callLocalOpenAiStructured(args);
   }
 }
 

@@ -1,23 +1,29 @@
-export type LlmProviderId = 'gemini' | 'openai' | 'anthropic';
+export type LlmProviderId = 'gemini' | 'openai' | 'anthropic' | 'local';
 
 export interface ExtensionSettings {
   provider: LlmProviderId;
   models: Record<LlmProviderId, string>;
   apiKeys: Partial<Record<LlmProviderId, string>>;
+  /** Base URL for an OpenAI-compatible local Vision LLM (e.g. Ollama or LM Studio). */
+  localBaseUrl: string;
   activeProfileId: string;
   showFitHeatmap: boolean;
 }
+
+export const DEFAULT_LOCAL_BASE_URL = 'http://localhost:11434/v1';
 
 export const DEFAULT_MODELS: Record<LlmProviderId, string> = {
   gemini: 'gemini-2.5-flash',
   openai: 'gpt-4o-mini',
   anthropic: 'claude-sonnet-4-5-20250929',
+  local: 'qwen2.5vl:7b',
 };
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   provider: 'gemini',
   models: { ...DEFAULT_MODELS },
   apiKeys: {},
+  localBaseUrl: DEFAULT_LOCAL_BASE_URL,
   activeProfileId: 'profile-neutral',
   showFitHeatmap: false,
 };
@@ -47,6 +53,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
+    localBaseUrl: (raw?.localBaseUrl ?? DEFAULT_LOCAL_BASE_URL).trim() || DEFAULT_LOCAL_BASE_URL,
     models: {
       ...DEFAULT_MODELS,
       ...(raw?.models ?? {}),
@@ -62,6 +69,9 @@ export async function saveSettings(patch: Partial<ExtensionSettings>): Promise<E
   const merged: ExtensionSettings = {
     ...current,
     ...patch,
+    localBaseUrl:
+      (patch.localBaseUrl ?? current.localBaseUrl ?? DEFAULT_LOCAL_BASE_URL).trim() ||
+      DEFAULT_LOCAL_BASE_URL,
     models: {
       ...current.models,
       ...(patch.models ?? {}),
@@ -78,6 +88,10 @@ export async function saveSettings(patch: Partial<ExtensionSettings>): Promise<E
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
   }
   return merged;
+}
+
+export function requiresApiKey(provider: LlmProviderId): boolean {
+  return provider !== 'local';
 }
 
 export function getActiveApiKey(settings: ExtensionSettings): string {

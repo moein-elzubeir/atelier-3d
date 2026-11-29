@@ -8,6 +8,7 @@ export interface LlmImageInput {
 export interface ProviderCallArgs {
   apiKey: string;
   model: string;
+  baseUrl?: string;
   systemPrompt: string;
   userPrompt: string;
   images: LlmImageInput[];
