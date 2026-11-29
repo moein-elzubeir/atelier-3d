@@ -36,13 +36,14 @@ export function resolveOutfitLayering(
   profile: BodyProfile,
   garmentsById: Map<string, GarmentItem>,
   slots: Partial<Record<OutfitSlotName, OutfitSlotState>>,
+  bodyOverride?: BodyLandmarks,
 ): ResolvedOutfitScene {
   const footwearState = slots.footwear;
   const footwearItem = footwearState ? garmentsById.get(footwearState.itemId) : undefined;
   const heelElevationCm = footwearItem ? getFootwearHeelElevationCm(footwearItem.subType) : 0;
   const heelElevationM = heelElevationCm / 100;
 
-  const body = computeBodyLandmarks(profile, heelElevationM);
+  const body = bodyOverride ?? computeBodyLandmarks(profile, heelElevationM);
   const items: ResolvedOutfitItem[] = [];
   const allLayeringConflicts: string[] = [];
 

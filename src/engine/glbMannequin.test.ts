@@ -64,15 +64,36 @@ describe('GLB sculpted mannequin pipeline', () => {
 
     // Extract surface-sampled landmarks and build garments cleanly around the GLB surface
     const landmarks = extractBodyLandmarksFromGlb(deformed, tallProfile, 0.075);
-    expect(landmarks.torsoRings.length).toBe(9);
+    expect(landmarks.torsoRings.length).toBeGreaterThanOrEqual(12);
+    expect(landmarks.footCenterOffsetXM).toBeGreaterThan(0.08);
     expect(landmarks.rightArm.lengthM).toBeGreaterThan(0.38);
 
+    // Every sculpted torso vertex between hip and chest must sit strictly inside the enclosing ellipse
+    const totalH = bb.max.y - bb.min.y;
+    let maxTorsoNorm = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      if (y < landmarks.hipY || y > landmarks.chestY) continue;
+      const x = Math.abs(pos.getX(i));
+      if (x > totalH * 0.125) continue;
+      const ring = landmarks.sampleTorsoAtY(y);
+      const norm = Math.hypot(x / ring.rx, (pos.getZ(i) - (ring.zOffset ?? 0)) / ring.rz);
+      if (norm > maxTorsoNorm) maxTorsoNorm = norm;
+    }
+    expect(maxTorsoNorm).toBeLessThan(1.0);
+
     const garments = new Map(STARTER_GARMENTS.map((g) => [g.id, g]));
-    const scene = resolveOutfitLayering(tallProfile, garments, {
-      top: { itemId: 'starter-tee', sizeLabel: 'M', tucked: false },
-      bottom: { itemId: 'starter-trousers', sizeLabel: 'M' },
-      outerwear: { itemId: 'starter-blazer', sizeLabel: 'M', openFront: true },
-    });
+    const scene = resolveOutfitLayering(
+      tallProfile,
+      garments,
+      {
+        top: { itemId: 'starter-tee', sizeLabel: 'M', tucked: false },
+        bottom: { itemId: 'starter-trousers', sizeLabel: 'M' },
+        outerwear: { itemId: 'starter-blazer', sizeLabel: 'M', openFront: true },
+        footwear: { itemId: 'starter-heel', sizeLabel: 'EU 38' },
+      },
+      landmarks,
+    );
 
     for (const item of scene.items) {
       const out = await defaultMeshRegistry.buildGarment(

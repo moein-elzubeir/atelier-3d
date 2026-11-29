@@ -202,14 +202,19 @@ export function computeDressRenderEnvelopeAtY(
     targetRz = hipSpec.rz + (Math.max(hipSpec.rz * 0.96, hemSpec.rz) - hipSpec.rz) * t;
   }
 
+  const tDown = Math.min(1, Math.max(0, (body.crotchY - y) / Math.max(0.2, body.crotchY - body.ankleY)));
+  const stanceX =
+    body.legCenterOffsetXM +
+    ((body.footCenterOffsetXM ?? body.legCenterOffsetXM) - body.legCenterOffsetXM) * tDown;
+  const legRAtY = body.thighRadiusM + (body.ankleRadiusM - body.thighRadiusM) * tDown;
   const minRx =
     y >= body.crotchY
       ? body.sampleTorsoAtY(y).rx + clearanceM
-      : body.legCenterOffsetXM + body.thighRadiusM + clearanceM;
+      : stanceX + legRAtY + clearanceM;
   const minRz =
     y >= body.crotchY
       ? body.sampleTorsoAtY(y).rz + clearanceM
-      : body.thighRadiusM + clearanceM;
+      : legRAtY + clearanceM;
 
   const baseRx = Math.max(minRx, targetRx);
   const baseRz = Math.max(minRz, targetRz);
