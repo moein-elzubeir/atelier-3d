@@ -18,7 +18,11 @@ export const SYSTEM_EXTRACTION_PROMPT = [
   '6. When patternType is "graphic" and a distinct chest artwork/logo is visible, set graphicDecalCropHint to its tight normalized bounding box [x, y, w, h]; otherwise set graphicDecalCropHint to null.',
 ].join('\n');
 
-export function buildGarmentExtractionPrompt(snapshot: PageSnapshot, imageCount: number): string {
+export function buildGarmentExtractionPrompt(
+  snapshot: PageSnapshot,
+  imageCount: number,
+  compact = false,
+): string {
   const nonce = generateFenceNonce();
   const tag = `untrusted_page_data_${nonce}`;
   const payload = {
@@ -26,10 +30,10 @@ export function buildGarmentExtractionPrompt(snapshot: PageSnapshot, imageCount:
     brand: snapshot.brand,
     priceAmount: snapshot.priceAmount,
     priceCurrency: snapshot.priceCurrency,
-    description: snapshot.description,
+    description: compact ? snapshot.description.slice(0, 600) : snapshot.description,
     sizeOptions: snapshot.sizeOptions,
-    tableText: snapshot.tableText,
-    visibleBodyText: snapshot.visibleBodyText.slice(0, 7000),
+    tableText: compact ? snapshot.tableText.slice(0, 2200) : snapshot.tableText,
+    visibleBodyText: snapshot.visibleBodyText.slice(0, compact ? 1800 : 7000),
   };
 
   return [
@@ -44,12 +48,19 @@ export function buildGarmentExtractionPrompt(snapshot: PageSnapshot, imageCount:
 export function buildSizeGuidePrompt(
   itemTitle: string,
   modals: ModalTableSnapshot[],
+  compact = false,
 ): string {
   const nonce = generateFenceNonce();
   const tag = `untrusted_page_data_${nonce}`;
   const payload = {
     itemTitle,
-    modals,
+    modals: compact
+      ? modals.slice(0, 2).map((m) => ({
+          ...m,
+          tableText: m.tableText.slice(0, 2400),
+          modalText: m.modalText.slice(0, 1200),
+        }))
+      : modals,
   };
   return [
     `Read the attached Size Guide screenshot and any scraped modal/iframe table text inside <${tag}>.`,

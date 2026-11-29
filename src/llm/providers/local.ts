@@ -78,16 +78,6 @@ export async function callLocalOpenAiStructured(args: ProviderCallArgs): Promise
   const endpoint = `${baseUrl}/chat/completions`;
   const timeoutMs = args.timeoutMs ?? LOCAL_LLM_TIMEOUT_MS;
 
-  const userContent: Array<Record<string, unknown>> = [
-    { type: 'text', text: args.userPrompt },
-    ...args.images.map((img) => ({
-      type: 'image_url',
-      image_url: {
-        url: `data:${img.mimeType};base64,${img.base64}`,
-      },
-    })),
-  ];
-
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -95,9 +85,24 @@ export async function callLocalOpenAiStructured(args: ProviderCallArgs): Promise
     headers.Authorization = `Bearer ${args.apiKey.trim()}`;
   }
 
-  const sendRequest = async (mode: 'json_schema' | 'json_object'): Promise<Response> => {
+  const sendRequest = async (
+    mode: 'json_schema' | 'json_object',
+    promptOverride?: string,
+    imagesOverride?: typeof args.images,
+  ): Promise<Response> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const activePrompt = promptOverride ?? args.userPrompt;
+    const activeImages = imagesOverride ?? args.images;
+    const activeContent: Array<Record<string, unknown>> = [
+      { type: 'text', text: activePrompt },
+      ...activeImages.map((img) => ({
+        type: 'image_url',
+        image_url: {
+          url: `data:${img.mimeType};base64,${img.base64}`,
+        },
+      })),
+    ];
     const systemText =
       mode === 'json_schema'
         ? args.systemPrompt
@@ -126,11 +131,11 @@ export async function callLocalOpenAiStructured(args: ProviderCallArgs): Promise
           response_format: responseFormat,
           messages: [
             { role: 'system', content: systemText },
-            { role: 'user', content: args.images.length === 0 ? args.userPrompt : userContent },
+            { role: 'user', content: activeImages.length === 0 ? activePrompt : activeContent },
           ],
         }),
       });
-    } catch (err) {
+    } catch {
       if (controller.signal.aborted) {
         throw new Error(
           `Local LLM timed out after ${Math.round(timeoutMs / 1000)}s (first run may still be loading "${args.model}" into memory — retry once it finishes loading).`,
@@ -146,10 +151,22 @@ export async function callLocalOpenAiStructured(args: ProviderCallArgs): Promise
 
   let res = await sendRequest('json_schema');
 
-  // Older Ollama / llama.cpp servers may reject `response_format.type = "json_schema"` with 400/422
+  // Handle two common local-server HTTP 400/422 cases automatically:
+  // 1) Context window overflow (e.g. Ollama default 4096 tokens) -> retry with 1 image + compact prompt
+  // 2) Unsupported `json_schema` response_format -> retry with `json_object`
   if (res.status === 400 || res.status === 422) {
     const firstErr = await res.text().catch(() => '');
-    if (/response_format|json_schema|schema/i.test(firstErr)) {
+    if (/context size|context length|exceeds.*context|too many tokens/i.test(firstErr)) {
+      const compactPrompt = args.userPrompt.slice(0, 2400);
+      const compactImages = args.images.slice(0, 1);
+      res = await sendRequest('json_schema', compactPrompt, compactImages);
+      if (!res.ok) {
+        const retryErr = await res.text().catch(() => firstErr);
+        throw new Error(
+          `Local LLM context window is too small (${retryErr.slice(0, 160)}). Increase Ollama's context with: launchctl setenv OLLAMA_CONTEXT_LENGTH 16384 (or raise Context Length in LM Studio) and restart.`,
+        );
+      }
+    } else if (/response_format|json_schema|schema/i.test(firstErr)) {
       res = await sendRequest('json_object');
     } else {
       throw new Error(`Local LLM ${res.status}: ${firstErr.slice(0, 260)}`);
