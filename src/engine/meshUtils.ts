@@ -402,6 +402,119 @@ export function buildLimbTube(params: {
   return geo;
 }
 
+export interface CurvedLimbStation {
+  point: [number, number, number];
+  tangent: [number, number, number];
+  rx: number;
+  rz?: number;
+  v?: number;
+}
+
+/**
+ * Builds an outward-wound smooth tube along an arbitrary 3D curved spine using
+ * twist-free parallel-transport frames (for sculpted arms, sleeves, fingers, and feet).
+ */
+export function buildCurvedLimbTube(params: {
+  stations: CurvedLimbStation[];
+  radialSegments?: number;
+  capStart?: boolean;
+  capEnd?: boolean;
+}): THREE.BufferGeometry {
+  const segs = Math.max(8, params.radialSegments ?? 18);
+  const stations = params.stations;
+  const rowLen = segs + 1;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  if (stations.length < 2) {
+    return new THREE.BufferGeometry();
+  }
+
+  let prevTangent = new THREE.Vector3(...stations[0]!.tangent).normalize();
+  const upHint =
+    Math.abs(prevTangent.y) > 0.92
+      ? new THREE.Vector3(0, 0, 1)
+      : new THREE.Vector3(0, 1, 0);
+  let frameU = new THREE.Vector3().crossVectors(upHint, prevTangent).normalize();
+  let frameV = new THREE.Vector3().crossVectors(prevTangent, frameU).normalize();
+
+  for (let i = 0; i < stations.length; i++) {
+    const st = stations[i]!;
+    const curTangent = new THREE.Vector3(...st.tangent).normalize();
+    if (i > 0) {
+      const rotAxis = new THREE.Vector3().crossVectors(prevTangent, curTangent);
+      const axisLen = rotAxis.length();
+      if (axisLen > 1e-5) {
+        const angle = Math.acos(Math.min(1, Math.max(-1, prevTangent.dot(curTangent))));
+        rotAxis.divideScalar(axisLen);
+        frameU.applyAxisAngle(rotAxis, angle).normalize();
+        frameV.crossVectors(curTangent, frameU).normalize();
+      }
+      prevTangent = curTangent;
+    }
+
+    const center = new THREE.Vector3(...st.point);
+    const rx = Math.max(0.002, st.rx);
+    const rz = Math.max(0.002, st.rz ?? st.rx);
+    const v = st.v !== undefined ? st.v : i / Math.max(1, stations.length - 1);
+
+    for (let s = 0; s <= segs; s++) {
+      const frac = s / segs;
+      const theta = s === segs ? 0 : frac * Math.PI * 2;
+      const pt = center
+        .clone()
+        .addScaledVector(frameU, Math.cos(theta) * rx)
+        .addScaledVector(frameV, Math.sin(theta) * rz);
+      positions.push(pt.x, pt.y, pt.z);
+      uvs.push(frac, Math.min(1, Math.max(0, v)));
+    }
+  }
+
+  for (let i = 0; i < stations.length - 1; i++) {
+    for (let s = 0; s < segs; s++) {
+      const a = i * rowLen + s;
+      const b = (i + 1) * rowLen + s;
+      const c = (i + 1) * rowLen + (s + 1);
+      const d = i * rowLen + (s + 1);
+      indices.push(a, d, b);
+      indices.push(b, d, c);
+    }
+  }
+
+  if (params.capStart) {
+    const st = stations[0]!;
+    const t0 = new THREE.Vector3(...st.tangent).normalize();
+    const dome = new THREE.Vector3(...st.point).addScaledVector(t0, -st.rx * 0.35);
+    const cIdx = positions.length / 3;
+    positions.push(dome.x, dome.y, dome.z);
+    uvs.push(0.5, 0);
+    for (let s = 0; s < segs; s++) {
+      indices.push(cIdx, s + 1, s);
+    }
+  }
+
+  if (params.capEnd) {
+    const st = stations[stations.length - 1]!;
+    const tLast = new THREE.Vector3(...st.tangent).normalize();
+    const dome = new THREE.Vector3(...st.point).addScaledVector(tLast, st.rx * 0.35);
+    const base = (stations.length - 1) * rowLen;
+    const cIdx = positions.length / 3;
+    positions.push(dome.x, dome.y, dome.z);
+    uvs.push(0.5, 1);
+    for (let s = 0; s < segs; s++) {
+      indices.push(cIdx, base + s, base + s + 1);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /**
  * Builds a clean 2-to-1 Y-saddle trouser / lower-body bifurcation:
  *   1. Left and right leg tubes with strictly separated inner centers (never interpenetrate across x=0)

@@ -135,19 +135,24 @@ export function computeBodyLandmarks(
   const ankleRadiusM = Math.max(0.032, thighRadiusM * 0.46);
   const legCenterOffsetXM = Math.max(thighRadiusM + 0.006, hipEll.rx * 0.47);
 
-  // Arms in 16-degree A-pose
-  const aPoseRad = (16 * Math.PI) / 180;
-  const sinA = Math.sin(aPoseRad);
-  const cosA = Math.cos(aPoseRad);
+  // Arms in natural boutique posture: gentle 12.5 deg A-pose upper arm + graceful forearm angle
+  const upperRad = (12.5 * Math.PI) / 180;
+  const forearmRad = (15.5 * Math.PI) / 180;
   const armLengthM = cm(p.armLengthCm);
-  const bicepRadiusM = Math.max(0.036, (cm(p.chestCm) * 0.31) / (2 * Math.PI));
-  const elbowRadiusM = bicepRadiusM * 0.84;
-  const wristRadiusM = bicepRadiusM * 0.62;
+  const bicepRadiusM = Math.max(0.034, (cm(p.chestCm) * 0.295) / (2 * Math.PI));
+  const elbowRadiusM = bicepRadiusM * 0.82;
+  const wristRadiusM = bicepRadiusM * 0.58;
+
+  const normalize3 = (x: number, y: number, z: number): [number, number, number] => {
+    const l = Math.hypot(x, y, z) || 1;
+    return [x / l, y / l, z / l];
+  };
 
   const makeArm = (side: -1 | 1): ArmAxis => ({
     side,
-    shoulderOrigin: [side * shoulderHalfWidthM, shoulderY - 0.022, 0.002],
-    direction: [side * sinA, -cosA, 0.03],
+    shoulderOrigin: [side * (shoulderHalfWidthM * 0.87), shoulderY - 0.032, -0.002],
+    direction: normalize3(side * Math.sin(upperRad), -Math.cos(upperRad), -0.035),
+    forearmDirection: normalize3(side * Math.sin(forearmRad), -Math.cos(forearmRad), 0.13),
     lengthM: armLengthM,
     bicepRadiusM,
     elbowRadiusM,
@@ -155,6 +160,7 @@ export function computeBodyLandmarks(
   });
 
   return {
+    frame: p.frame,
     heelElevationM: lift,
     floorY,
     ankleY,
@@ -182,5 +188,46 @@ export function computeBodyLandmarks(
     leftArm: makeArm(-1),
     rightArm: makeArm(1),
     sampleTorsoAtY: (y: number) => interpolateCrossSection(torsoRings, y),
+  };
+}
+
+/**
+ * Evaluates a smooth center point + tangent along the 2-segment boutique arm path
+ * (upper arm -> gentle elbow curve -> forearm -> wrist). Shared identically by
+ * mannequin arms and garment sleeves so long sleeves never clip at the elbow.
+ */
+export function sampleArmCenterAndTangent(
+  arm: ArmAxis,
+  distM: number,
+  originOverride?: [number, number, number],
+): { point: [number, number, number]; tangent: [number, number, number] } {
+  const ox = originOverride ? originOverride[0] : arm.shoulderOrigin[0];
+  const oy = originOverride ? originOverride[1] : arm.shoulderOrigin[1];
+  const oz = originOverride ? originOverride[2] : arm.shoulderOrigin[2];
+  const elbowDist = arm.lengthM * 0.5;
+  const d0 = arm.direction;
+  const d1 = arm.forearmDirection;
+
+  if (distM <= elbowDist) {
+    return {
+      point: [ox + d0[0] * distM, oy + d0[1] * distM, oz + d0[2] * distM],
+      tangent: [d0[0], d0[1], d0[2]],
+    };
+  }
+  const ex = ox + d0[0] * elbowDist;
+  const ey = oy + d0[1] * elbowDist;
+  const ez = oz + d0[2] * elbowDist;
+  const rem = distM - elbowDist;
+
+  // Smoothly blend tangent over 4cm around elbow so joint rings don't crease
+  const blend = Math.min(1, rem / 0.04);
+  const tx = d0[0] * (1 - blend) + d1[0] * blend;
+  const ty = d0[1] * (1 - blend) + d1[1] * blend;
+  const tz = d0[2] * (1 - blend) + d1[2] * blend;
+  const tLen = Math.hypot(tx, ty, tz) || 1;
+
+  return {
+    point: [ex + d1[0] * rem, ey + d1[1] * rem, ez + d1[2] * rem],
+    tangent: [tx / tLen, ty / tLen, tz / tLen],
   };
 }
