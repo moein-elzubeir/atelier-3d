@@ -137,7 +137,7 @@ async function handleCaptureActiveTab(
       snapshot.url,
       windowId,
       4,
-      isLocal ? 512 : 1024,
+      isLocal ? 448 : 1024,
     );
 
     await setCaptureJobState({
@@ -149,7 +149,7 @@ async function handleCaptureActiveTab(
       message: `Extracting measurements via ${settings.provider}...`,
     });
 
-    const llmImages = isLocal ? preparedImages.slice(0, 2) : preparedImages;
+    const llmImages = isLocal ? preparedImages.slice(0, 1) : preparedImages;
     const prompt = buildGarmentExtractionPrompt(snapshot, llmImages.length, isLocal);
     const extracted = await runGarmentExtraction(
       {
