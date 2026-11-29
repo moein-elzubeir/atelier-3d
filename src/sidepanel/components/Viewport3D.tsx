@@ -47,7 +47,13 @@ function MannequinMesh({ body, skinToneHex }: { body: BodyLandmarks; skinToneHex
 
   return (
     <mesh geometry={geometry} castShadow receiveShadow>
-      <meshStandardMaterial color={skinToneHex} roughness={0.62} metalness={0.02} />
+      <meshPhysicalMaterial
+        color={skinToneHex}
+        roughness={0.38}
+        metalness={0.02}
+        clearcoat={0.22}
+        clearcoatRoughness={0.4}
+      />
     </mesh>
   );
 }
@@ -216,7 +222,7 @@ export function Viewport3D() {
   return (
     <div
       data-testid="viewport-3d"
-      className="relative h-full w-full overflow-hidden bg-gradient-to-b from-zinc-900 via-zinc-950 to-black"
+      className="relative h-full w-full overflow-hidden bg-gradient-to-b from-[#4d525c] via-[#565b65] to-[#636872]"
     >
       {contextLost && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-zinc-950/90 p-4 text-center">
@@ -235,7 +241,7 @@ export function Viewport3D() {
         <Canvas
           shadows
           dpr={[1, 2]}
-          camera={{ position: [0, 0.96, 3.15], fov: 35, near: 0.05, far: 25 }}
+          camera={{ position: [0, 0.96, 3.25], fov: 34, near: 0.05, far: 25 }}
           onCreated={({ gl }) => {
             gl.domElement.addEventListener('webglcontextlost', (e) => {
               e.preventDefault();
@@ -245,31 +251,33 @@ export function Viewport3D() {
             });
           }}
         >
-          {/* 100% procedural Three.js studio lighting — zero remote HDR CDN fetches under MV3 CSP */}
-          <color attach="background" args={['#111216']} />
-          <hemisphereLight args={['#f4f6fb', '#2a2623', 0.85]} />
+          {/* Seamless boutique cool-slate gallery lighting — 100% procedural under MV3 CSP */}
+          <color attach="background" args={['#535862']} />
+          <fog attach="fog" args={['#535862', 5.5, 13.5]} />
+          <hemisphereLight args={['#f5f7fc', '#3f434c', 0.95]} />
           <directionalLight
-            position={[2.2, 3.4, 2.6]}
-            intensity={1.35}
+            position={[2.0, 3.6, 2.8]}
+            intensity={1.25}
+            color="#fffcf7"
             castShadow
             shadow-mapSize-width={1024}
             shadow-mapSize-height={1024}
           />
-          <directionalLight position={[-2.4, 2.0, -1.6]} intensity={0.65} color="#cbd8f5" />
-          <directionalLight position={[0.4, 1.4, -2.6]} intensity={0.45} color="#f5e2cb" />
+          <directionalLight position={[-2.4, 2.2, 1.4]} intensity={0.55} color="#dce6fa" />
+          <directionalLight position={[0.2, 1.8, -2.8]} intensity={0.6} color="#eef2fa" />
 
-          {/* Studio cyclorama floor disc */}
+          {/* Seamless studio floor blending cleanly into gallery fog */}
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.001, 0]} receiveShadow>
-            <circleGeometry args={[1.6, 48]} />
-            <meshStandardMaterial color="#18191f" roughness={0.92} metalness={0.05} />
+            <circleGeometry args={[12, 48]} />
+            <meshStandardMaterial color="#5c616c" roughness={0.88} metalness={0.04} />
           </mesh>
 
           <ContactShadows
             key={shadowBakeKey}
             position={[0, 0.001, 0]}
-            opacity={0.55}
+            opacity={0.48}
             scale={2.4}
-            blur={1.8}
+            blur={2.1}
             far={1.4}
             frames={1}
           />
@@ -298,7 +306,7 @@ export function Viewport3D() {
             target={[0, 0.9, 0]}
             enablePan={false}
             minDistance={1.0}
-            maxDistance={4.2}
+            maxDistance={4.4}
             minPolarAngle={Math.PI * 0.14}
             maxPolarAngle={Math.PI * 0.52}
           />

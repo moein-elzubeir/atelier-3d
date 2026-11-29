@@ -19,6 +19,14 @@ const SLIDERS: Array<{
   { key: 'armLengthCm', label: 'Arm Length', min: 48, max: 74 },
 ];
 
+const MANNEQUIN_FINISHES: Array<{ label: string; hex: string }> = [
+  { label: 'Porcelain', hex: '#e8ebf0' },
+  { label: 'Alabaster', hex: '#f1ebe2' },
+  { label: 'Clay', hex: '#d8c2b0' },
+  { label: 'Bronze', hex: '#9c765a' },
+  { label: 'Graphite', hex: '#3e424c' },
+];
+
 export function BodyProfileEditor() {
   const profiles = useStudioStore((s) => s.profiles);
   const activeProfile = useStudioStore((s) => s.activeProfile);
@@ -58,6 +66,27 @@ export function BodyProfileEditor() {
         >
           {unit.toUpperCase()}
         </button>
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-zinc-400">Mannequin Finish</span>
+        <div className="flex items-center gap-1.5">
+          {MANNEQUIN_FINISHES.map((f) => {
+            const active = activeProfile.skinToneHex.toLowerCase() === f.hex.toLowerCase();
+            return (
+              <button
+                key={f.hex}
+                type="button"
+                title={f.label}
+                onClick={() => updateActiveProfile({ skinToneHex: f.hex })}
+                className={`h-5 w-5 rounded-full border-2 transition ${
+                  active ? 'scale-110 border-sky-400' : 'border-zinc-700 hover:border-zinc-400'
+                }`}
+                style={{ backgroundColor: f.hex }}
+              />
+            );
+          })}
+        </div>
       </div>
 
       <div className="space-y-2.5">

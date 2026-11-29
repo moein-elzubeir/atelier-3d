@@ -150,9 +150,9 @@ export function computeBodyLandmarks(
 
   const makeArm = (side: -1 | 1): ArmAxis => ({
     side,
-    shoulderOrigin: [side * (shoulderHalfWidthM * 0.98), shoulderY - 0.024, -0.002],
-    direction: normalize3(side * Math.sin(upperRad), -Math.cos(upperRad), -0.045),
-    forearmDirection: normalize3(side * Math.sin(forearmRad), -Math.cos(forearmRad), 0.14),
+    shoulderOrigin: [side * (shoulderHalfWidthM * 0.87), shoulderY - 0.032, -0.002],
+    direction: normalize3(side * Math.sin(upperRad), -Math.cos(upperRad), -0.035),
+    forearmDirection: normalize3(side * Math.sin(forearmRad), -Math.cos(forearmRad), 0.13),
     lengthM: armLengthM,
     bicepRadiusM,
     elbowRadiusM,
