@@ -6,6 +6,10 @@ import type {
   SnapSizeGuideResponse,
 } from '@/messaging/protocol';
 import {
+  CUSTOM_MANNEQUIN_BLOB_KEY,
+  parseGlbMannequinBuffer,
+} from '@/engine/glbMannequin';
+import {
   clearAllUserData,
   deleteGarmentTransactional,
   deleteOutfit,
@@ -14,6 +18,7 @@ import {
   listGarments,
   listOutfits,
   listProfiles,
+  putBlob,
   saveGarment,
   saveOutfit,
   saveProfile,
@@ -73,6 +78,8 @@ interface StudioState {
   updateSettings: (patch: Partial<ExtensionSettings>) => Promise<void>;
   selectProfile: (profileId: string) => Promise<void>;
   updateActiveProfile: (patch: Partial<BodyProfile>) => Promise<void>;
+  uploadCustomMannequinGlb: (file: File) => Promise<void>;
+  clearCustomMannequinGlb: () => Promise<void>;
   equipGarment: (itemId: string) => void;
   unequipSlot: (slot: OutfitSlotName) => void;
   setSelectedSlot: (slot: OutfitSlotName | null) => void;
@@ -261,6 +268,27 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const saved = await saveProfile(next);
     const profiles = get().profiles.map((p) => (p.id === saved.id ? saved : p));
     set({ activeProfile: saved, profiles });
+  },
+
+  uploadCustomMannequinGlb: async (file) => {
+    try {
+      const buf = await file.arrayBuffer();
+      const parsed = await parseGlbMannequinBuffer(buf);
+      parsed.geometry.dispose();
+      const key = `${CUSTOM_MANNEQUIN_BLOB_KEY}:${get().activeProfile.id}:${Date.now()}`;
+      await putBlob(key, file, 'model/gltf-binary');
+      await get().updateActiveProfile({ customMannequinBlobKey: key });
+      set({ toastMessage: `Loaded custom 3D mannequin "${file.name}".` });
+    } catch (err) {
+      set({
+        toastMessage: `Could not load GLB mannequin: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  },
+
+  clearCustomMannequinGlb: async () => {
+    await get().updateActiveProfile({ customMannequinBlobKey: undefined });
+    set({ toastMessage: 'Restored bundled sculpted CC0 mannequin.' });
   },
 
   equipGarment: (itemId) => {

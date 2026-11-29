@@ -7,7 +7,7 @@ A local-first **Chromium Manifest V3 Extension** with a persistent **Side Panel*
 - **SW-First Local Persistence**: Background Service Worker writes compressed WebP/JPEG blobs and draft garments directly to shared-origin `IndexedDB` (`atelier-3d-db`), tracking live job status in `chrome.storage.session`—avoiding MV3 binary IPC issues and surviving Side Panel reloads.
 - **Provider-Agnostic Vision LLM (BYOK)**: Direct REST adapters enforcing native structured schemas—Gemini (`x-goog-api-key`, `responseSchema`), OpenAI (`json_schema` strict mode), and Anthropic (`tools` + forced `tool_choice`)—with XML-nonce prompt-injection fencing and deterministic unit/flat-lay/CB-sleeve normalization.
 - **Stretch-, Rise- & Heel-Aware Fit Engine**: Supports negative-ease stretch fabrics (`ribbed_knit`, `jersey_stretch`, `stretch_denim`), rise-aware waistband interpolation, immutable `inseamCm` with heel floor-break diagnostics, deterministic missing-column imputation, and layering conflict detection.
-- **Parametric 3D Engine + `.glb` Plug-in Loader**: Real-world meter-scale Three.js studio (`1 unit = 1m`) with clamp-safe Ramanujan ellipse landmarks, Y-saddle trouser bifurcation, armscye sleeves, 4 cm bloused tucking, dual-shell (`-2.5 mm`) open-front lined outerwear, and a `GarmentMeshProvider` `.glb` plug-in interface.
+- **Sculpted CC0 `.glb` Mannequins + Parametric 3D Engine**: Bundles anatomical CC0 MakeHuman v1.3.0 `.glb` mannequins (`feminine`, `masculine`, `neutral`) with live `BodyProfile` cm-slider deformation, surface-sampled enclosing `BodyLandmarks`, offline Three.js `RoomEnvironment` PMREM studio reflections (glossy lacquer / matte porcelain toggle), custom `.glb` mannequin import persisted in IndexedDB, Y-saddle trouser bifurcation, armscye sleeves, 4 cm bloused tucking, dual-shell (`-2.5 mm`) open-front lined outerwear, and a `GarmentMeshProvider` `.glb` plug-in interface.
 - **Tiered Smart Texturing**: Procedural PBR fabric maps, high-pass luminance-equalized tileable swatches, Sobel-guarded torso-core flat-lay matting, and a reference-counted LRU GPU texture cache (`maxEntries = 12`).
 
 ## Quick Start
@@ -27,7 +27,7 @@ npm run build
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm run test        # Vitest unit & integration suite (27 tests)
+npm run test        # Vitest unit & integration suite (41 tests)
 npm run build       # Production MV3 bundle -> dist/
 npm run test:e2e    # Playwright headless-new Chromium extension E2E test
 ```

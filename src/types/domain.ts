@@ -20,6 +20,10 @@ export interface BodyProfile {
   /** Shoulder point to wrist in cm, clamped [44..78]. */
   armLengthCm: number;
   skinToneHex: string;
+  /** Glossy studio lacquer (default) or soft matte porcelain finish. */
+  mannequinSurface?: 'glossy' | 'matte';
+  /** Optional IndexedDB blob key for a user-uploaded custom .glb mannequin. */
+  customMannequinBlobKey?: string;
 }
 
 export type GarmentCategory = 'top' | 'bottom' | 'dress' | 'outerwear' | 'footwear';
