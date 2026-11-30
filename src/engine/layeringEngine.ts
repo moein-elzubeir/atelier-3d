@@ -70,6 +70,7 @@ export function resolveOutfitLayering(
   let activeBottomWaistbandY: number | undefined;
   let activeBottomWaistRx: number | undefined;
   let activeBottomWaistRz: number | undefined;
+  let activeBottomFit: ParametricFitSolution | undefined;
   let baseTorsoFit: ParametricFitSolution | undefined;
   let baseTorsoItem: GarmentItem | undefined;
   let baseTorsoLayerContext: LayerContext | undefined;
@@ -90,6 +91,7 @@ export function resolveOutfitLayering(
       activeBottomWaistbandY = env.waistbandY;
       activeBottomWaistRx = env.waistRx;
       activeBottomWaistRz = env.waistRz;
+      activeBottomFit = fit;
 
       items.push({
         slot: 'bottom',
@@ -185,6 +187,33 @@ export function resolveOutfitLayering(
             ? bodyRing.rx + 0.006
             : body.legCenterOffsetXM + body.thighRadiusM + 0.006;
         let rz = y >= body.crotchY ? bodyRing.rz + 0.006 : body.thighRadiusM + 0.006;
+
+        // Clear active trousers/skirt pelvis & pleated hip silhouette cleanly below waistbandY
+        if (
+          activeBottomFit &&
+          activeBottomWaistbandY !== undefined &&
+          activeBottomWaistRx !== undefined &&
+          activeBottomWaistRz !== undefined &&
+          y <= activeBottomWaistbandY + 0.025
+        ) {
+          const bHip = body.sampleTorsoAtY(body.hipY);
+          const hipBaseRx = Math.max(bHip.rx + 0.011, activeBottomFit.geometryParams.hipCircM / (2 * Math.PI * 0.87));
+          const hipBaseRz = Math.max(bHip.rz + 0.011, hipBaseRx * 0.75);
+          const pleatMargin = 0.008;
+          let bRx: number;
+          let bRz: number;
+          if (y >= body.hipY) {
+            const k = Math.min(1, Math.max(0, (y - body.hipY) / Math.max(0.04, activeBottomWaistbandY - body.hipY)));
+            const ease = k * k * (3 - 2 * k);
+            bRx = hipBaseRx + (activeBottomWaistRx - hipBaseRx) * ease + pleatMargin;
+            bRz = hipBaseRz + (activeBottomWaistRz - hipBaseRz) * ease + pleatMargin;
+          } else {
+            bRx = Math.max(hipBaseRx, body.legCenterOffsetXM + body.thighRadiusM + 0.012) + pleatMargin;
+            bRz = Math.max(hipBaseRz, body.thighRadiusM + 0.014) + pleatMargin;
+          }
+          rx = Math.max(rx, bRx);
+          rz = Math.max(rz, bRz);
+        }
 
         if (baseTorsoFit && baseTorsoItem && baseTorsoLayerContext) {
           if (baseIsDress) {

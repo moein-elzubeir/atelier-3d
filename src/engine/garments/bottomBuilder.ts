@@ -31,7 +31,7 @@ export function buildBottomMesh(
     const hemRx = Math.max(hipRx * 0.94, hemSpec.rx);
     const hemRz = Math.max(hipRz * 0.94, hemSpec.rz);
 
-    const ringCount = 10;
+    const ringCount = 14;
     const rings: LoftRing[] = [];
     for (let i = 0; i <= ringCount; i++) {
       const frac = i / ringCount;
@@ -53,15 +53,29 @@ export function buildBottomMesh(
         body.legCenterOffsetXM +
         ((body.footCenterOffsetXM ?? body.legCenterOffsetXM) - body.legCenterOffsetXM) * tDown;
       const legRAtY = body.thighRadiusM + (body.ankleRadiusM - body.thighRadiusM) * tDown;
+      const drapeStrength = Math.pow(1 - frac, 1.35) * 0.032;
+      const isWaistSeam = frac > 0.88 && frac < 0.94;
       rings.push({
         y,
         rx: Math.max(rx, y >= body.crotchY ? b.rx + clearanceM : stanceX + legRAtY + clearanceM),
         rz: Math.max(rz, y >= body.crotchY ? b.rz + clearanceM : legRAtY + clearanceM),
+        zOffset: b.zOffset ?? 0,
         v: frac,
+        rMod:
+          drapeStrength > 0.002
+            ? (theta) => 1 + drapeStrength * (Math.cos(theta * 6) * 0.6 + Math.sin(theta * 10) * 0.4)
+            : undefined,
+        shadeMod: (theta) => {
+          const foldWave =
+            drapeStrength > 0.002
+              ? (Math.cos(theta * 6) * 0.6 + Math.sin(theta * 10) * 0.4) * 0.07 * (1 - frac)
+              : 0;
+          return 1 + foldWave - (isWaistSeam ? 0.09 : 0) - (i === 0 ? 0.05 : 0);
+        },
       });
     }
 
-    const geometry = loftRingsToGeometry(rings, { radialSegments: 36 });
+    const geometry = loftRingsToGeometry(rings, { radialSegments: 42 });
     return {
       geometry,
       uvLayout: 'cylindrical_tile',
@@ -72,11 +86,13 @@ export function buildBottomMesh(
     };
   }
 
-  // Trousers / jeans / shorts using explicit Y-saddle bifurcation
+  // Trousers / jeans / shorts using unified single-mesh continuous tailored bifurcation
   const hemY = Math.max(body.floorY + 0.015, body.crotchY - gp.inseamM);
   const thighR = Math.max(body.thighRadiusM + clearanceM, gp.thighCircM / (2 * Math.PI));
   const kneeR = Math.max(body.kneeRadiusM + clearanceM, gp.kneeCircM / (2 * Math.PI));
-  const hemR = Math.max(body.ankleRadiusM + clearanceM + 0.004, gp.hemCircM / (2 * Math.PI));
+  const hemR = Math.max(body.ankleRadiusM + clearanceM + 0.005, gp.hemCircM / (2 * Math.PI));
+  const pelvisZ = body.sampleTorsoAtY(body.hipY).zOffset ?? 0;
+  const waistZ = body.sampleTorsoAtY(waistbandY).zOffset ?? pelvisZ;
 
   const geometry = buildYSaddleLowerBody({
     hemY,
@@ -93,7 +109,17 @@ export function buildBottomMesh(
     waistRz,
     minLegCenterOffsetX: body.legCenterOffsetXM,
     footCenterOffsetX: body.footCenterOffsetXM,
-    radialSegments: 24,
+    waistCenterZ: waistZ,
+    pelvisCenterZ: pelvisZ,
+    thighCenterZ: body.thighCenterZM ?? pelvisZ,
+    kneeCenterZ: body.kneeCenterZM ?? body.thighCenterZM ?? pelvisZ,
+    calfCenterZ: body.calfCenterZM ?? body.kneeCenterZM ?? pelvisZ,
+    ankleCenterZ: body.ankleCenterZM ?? body.calfCenterZM ?? pelvisZ,
+    pleated:
+      item.subType === 'trousers' ||
+      item.fitIntent === 'relaxed' ||
+      item.fitIntent === 'oversized',
+    radialSegments: 32,
   });
 
   return {

@@ -143,6 +143,18 @@ export function computeTopRenderEnvelopeAtY(
   } else {
     rx = Math.max(b.rx + clearanceM, targetRx);
     rz = Math.max(b.rz + clearanceM, targetRz);
+    // Untucked tops drape smoothly outside active trouser waistbands & front pleats
+    if (
+      layerContext.activeBottomWaistbandY !== undefined &&
+      y <= layerContext.activeBottomWaistbandY + 0.025
+    ) {
+      const overBlend = Math.min(1, Math.max(0, (layerContext.activeBottomWaistbandY + 0.025 - y) / 0.035));
+      const smooth = overBlend * overBlend * (3 - 2 * overBlend);
+      const clearRx = Math.max(b.rx + 0.019, (layerContext.activeBottomWaistRx ?? b.rx) + 0.008);
+      const clearRz = Math.max(b.rz + 0.019, (layerContext.activeBottomWaistRz ?? b.rz) + 0.008);
+      rx = Math.max(rx, rx + (clearRx - rx) * smooth);
+      rz = Math.max(rz, rz + (clearRz - rz) * smooth);
+    }
   }
 
   const frac = Math.min(1, Math.max(0, (y - effectiveHemY) / Math.max(0.05, topY - effectiveHemY)));
