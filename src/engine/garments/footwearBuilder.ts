@@ -20,7 +20,7 @@ export function buildFootwearMesh(
   _layerContext: LayerContext,
 ): GarmentMeshOutput {
   const parts: Array<{ geometry: THREE.BufferGeometry; materialIndex: number }> = [];
-  const footW = Math.min(0.047, Math.max(0.035, body.ankleRadiusM * 1.12));
+  const footW = Math.min(0.055, Math.max(0.043, body.ankleRadiusM * 1.26));
 
   const footOffsetX = body.footCenterOffsetXM ?? body.legCenterOffsetXM;
   for (const side of [-1, 1] as const) {
@@ -36,12 +36,12 @@ export function buildFootwearMesh(
 
       // Curved arched outsole + sculpted almond-toe pump upper
       const soleStations: CurvedLimbStation[] = [
-        { point: [x, heelH + 0.004, -0.044], tangent: [0, -0.18, 1], rx: footW * 0.72, rz: 0.01 },
-        { point: [x, heelH - 0.006, -0.006], tangent: [0, -0.45, 1], rx: footW * 0.68, rz: 0.009 },
-        { point: [x, heelH * 0.42, 0.056], tangent: [0, -0.52, 1], rx: footW * 0.6, rz: 0.008 },
-        { point: [x, 0.009, 0.114], tangent: [0, -0.08, 1], rx: footW * 1.04, rz: 0.011 },
-        { point: [x + side * -0.004, 0.009, 0.168], tangent: [0, 0, 1], rx: footW * 0.84, rz: 0.01 },
-        { point: [x + side * -0.006, 0.01, 0.194], tangent: [0, 0.04, 1], rx: footW * 0.36, rz: 0.007 },
+        { point: [x, heelH + 0.004, -0.046], tangent: [0, -0.18, 1], rx: footW * 0.74, rz: 0.011 },
+        { point: [x, heelH - 0.006, -0.006], tangent: [0, -0.45, 1], rx: footW * 0.7, rz: 0.01 },
+        { point: [x, heelH * 0.44, 0.056], tangent: [0, -0.5, 1], rx: footW * 0.68, rz: 0.009 },
+        { point: [x, 0.01, 0.114], tangent: [0, -0.08, 1], rx: footW * 1.06, rz: 0.012 },
+        { point: [x + side * -0.003, 0.01, 0.174], tangent: [0, 0, 1], rx: footW * 0.9, rz: 0.011 },
+        { point: [x + side * -0.005, 0.012, 0.214], tangent: [0, 0.04, 1], rx: footW * 0.44, rz: 0.009 },
       ];
       parts.push({
         geometry: buildCurvedLimbTube({
@@ -53,16 +53,17 @@ export function buildFootwearMesh(
         materialIndex: 0,
       });
 
-      // Almond toe-box vamp covering forefoot
+      // Almond toe-box vamp fully enclosing sculpted forefoot & toes
       const vampStations: CurvedLimbStation[] = [
-        { point: [x, 0.02, 0.102], tangent: [0, -0.14, 1], rx: footW * 1.06, rz: 0.02 },
-        { point: [x + side * -0.003, 0.018, 0.152], tangent: [0, -0.06, 1], rx: footW * 0.9, rz: 0.017 },
-        { point: [x + side * -0.006, 0.014, 0.192], tangent: [0, -0.02, 1], rx: footW * 0.42, rz: 0.011 },
+        { point: [x, 0.032, 0.088], tangent: [0, -0.22, 1], rx: footW * 1.1, rz: 0.03 },
+        { point: [x + side * -0.002, 0.028, 0.148], tangent: [0, -0.1, 1], rx: footW * 1.02, rz: 0.026 },
+        { point: [x + side * -0.004, 0.022, 0.194], tangent: [0, -0.05, 1], rx: footW * 0.78, rz: 0.02 },
+        { point: [x + side * -0.005, 0.016, 0.218], tangent: [0, -0.02, 1], rx: footW * 0.42, rz: 0.013 },
       ];
       parts.push({
         geometry: buildCurvedLimbTube({
           stations: vampStations,
-          radialSegments: 16,
+          radialSegments: 18,
           capStart: true,
           capEnd: true,
         }),
@@ -72,13 +73,13 @@ export function buildFootwearMesh(
       // Contoured heel counter cup behind ankle
       const cup = loftRingsToGeometry(
         [
-          { y: heelH, rx: footW * 0.78, rz: 0.032, xOffset: x, zOffset: -0.018 },
-          { y: heelH + 0.044, rx: footW * 0.74, rz: 0.028, xOffset: x, zOffset: -0.022 },
+          { y: heelH, rx: footW * 0.82, rz: 0.036, xOffset: x, zOffset: -0.018 },
+          { y: heelH + 0.048, rx: footW * 0.78, rz: 0.032, xOffset: x, zOffset: -0.022 },
         ],
         {
           radialSegments: 16,
-          startAngle: Math.PI * 0.55,
-          endAngle: Math.PI * 1.45,
+          startAngle: Math.PI * 0.52,
+          endAngle: Math.PI * 1.48,
           closedLoop: false,
         },
       );
@@ -90,11 +91,11 @@ export function buildFootwearMesh(
 
       // Sculpted rounded outsole
       const soleStations: CurvedLimbStation[] = [
-        { point: [x, soleH * 0.52, -0.048], tangent: [0, 0, 1], rx: footW * 0.88, rz: soleH * 0.52 },
-        { point: [x, soleH * 0.5, 0.025], tangent: [0, 0, 1], rx: footW * 0.82, rz: soleH * 0.5 },
-        { point: [x, soleH * 0.5, 0.112], tangent: [0, 0, 1], rx: footW * 1.08, rz: soleH * 0.5 },
-        { point: [x + side * -0.004, soleH * 0.5, 0.172], tangent: [0, 0.05, 1], rx: footW * 0.9, rz: soleH * 0.46 },
-        { point: [x + side * -0.006, soleH * 0.55, 0.198], tangent: [0, 0.1, 1], rx: footW * 0.48, rz: soleH * 0.36 },
+        { point: [x, soleH * 0.52, -0.048], tangent: [0, 0, 1], rx: footW * 0.9, rz: soleH * 0.52 },
+        { point: [x, soleH * 0.5, 0.025], tangent: [0, 0, 1], rx: footW * 0.86, rz: soleH * 0.5 },
+        { point: [x, soleH * 0.5, 0.114], tangent: [0, 0, 1], rx: footW * 1.1, rz: soleH * 0.5 },
+        { point: [x + side * -0.003, soleH * 0.5, 0.178], tangent: [0, 0.04, 1], rx: footW * 0.94, rz: soleH * 0.46 },
+        { point: [x + side * -0.005, soleH * 0.55, 0.214], tangent: [0, 0.08, 1], rx: footW * 0.52, rz: soleH * 0.38 },
       ];
       parts.push({
         geometry: buildCurvedLimbTube({
@@ -106,14 +107,14 @@ export function buildFootwearMesh(
         materialIndex: 0,
       });
 
-      // Contoured rounded shoe upper
-      const upperH = item.subType === 'loafer' ? 0.026 : 0.033;
+      // Contoured rounded shoe upper enclosing sculpted forefoot & toes
+      const upperH = item.subType === 'loafer' ? 0.032 : 0.038;
       const upperStations: CurvedLimbStation[] = [
-        { point: [x, heelY + upperH * 0.65, -0.042], tangent: [0, -0.1, 1], rx: footW * 0.88, rz: upperH * 0.9 },
-        { point: [x, heelY + upperH * 0.72, 0.024], tangent: [0, -0.18, 1], rx: footW * 0.9, rz: upperH },
-        { point: [x, soleH + upperH * 0.58, 0.11], tangent: [0, -0.12, 1], rx: footW * 1.08, rz: upperH * 0.78 },
-        { point: [x + side * -0.004, soleH + upperH * 0.42, 0.168], tangent: [0, -0.04, 1], rx: footW * 0.86, rz: upperH * 0.58 },
-        { point: [x + side * -0.006, soleH + upperH * 0.3, 0.194], tangent: [0, 0, 1], rx: footW * 0.44, rz: upperH * 0.38 },
+        { point: [x, heelY + upperH * 0.68, -0.042], tangent: [0, -0.1, 1], rx: footW * 0.92, rz: upperH * 0.94 },
+        { point: [x, heelY + upperH * 0.74, 0.026], tangent: [0, -0.18, 1], rx: footW * 0.94, rz: upperH * 1.04 },
+        { point: [x, soleH + upperH * 0.64, 0.114], tangent: [0, -0.12, 1], rx: footW * 1.12, rz: upperH * 0.86 },
+        { point: [x + side * -0.003, soleH + upperH * 0.5, 0.178], tangent: [0, -0.05, 1], rx: footW * 0.94, rz: upperH * 0.68 },
+        { point: [x + side * -0.005, soleH + upperH * 0.36, 0.214], tangent: [0, 0, 1], rx: footW * 0.5, rz: upperH * 0.46 },
       ];
       parts.push({
         geometry: buildCurvedLimbTube({

@@ -72,9 +72,7 @@ export function buildOuterwearMesh(
     const capEase = capT * capT; // stay full across outer deltoid, then sweep cleanly into neck collar
     const shoulderPadBoost =
       item.subType === 'blazer' || item.subType === 'coat'
-        ? frac > 0.78 && frac < 0.96
-          ? 0.014
-          : 0
+        ? 0.012 * Math.exp(-Math.pow((frac - 0.87) / 0.065, 2))
         : 0;
 
     const neckTargetRx = Math.min(neckRing.rx, body.shoulderHalfWidthM * 0.44) + 0.022;
