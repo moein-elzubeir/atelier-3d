@@ -57,6 +57,28 @@ function measureSliceCore(
   maxAbsX: number,
   enclosingEllipse = false,
 ): { rx: number; rz: number; zOffset: number; count: number } {
+  // First pass: collect |x| <= maxAbsX and detect any >=3.0cm torso-to-arm air gap
+  // using exact sorted-X gaps (never false-triggers inside MakeHuman's <=2.2cm hip quad columns).
+  const xs: number[] = [];
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (Math.abs(y - targetY) > halfBand) continue;
+    const x = Math.abs(pos.getX(i));
+    if (x > maxAbsX) continue;
+    xs.push(x);
+  }
+
+  let effectiveMaxX = maxAbsX;
+  if (xs.length >= 6) {
+    xs.sort((a, b) => a - b);
+    for (let j = 1; j < xs.length; j++) {
+      if (xs[j]! > 0.085 && xs[j]! - xs[j - 1]! > 0.03) {
+        effectiveMaxX = xs[j - 1]! + 0.001;
+        break;
+      }
+    }
+  }
+
   let maxX = 0;
   let minZ = Number.POSITIVE_INFINITY;
   let maxZ = Number.NEGATIVE_INFINITY;
@@ -66,7 +88,7 @@ function measureSliceCore(
     const y = pos.getY(i);
     if (Math.abs(y - targetY) > halfBand) continue;
     const x = Math.abs(pos.getX(i));
-    if (x > maxAbsX) continue;
+    if (x > effectiveMaxX) continue;
     const z = pos.getZ(i);
     if (x > maxX) maxX = x;
     if (z < minZ) minZ = z;
@@ -83,20 +105,35 @@ function measureSliceCore(
   const zOffset = (maxZ + minZ) * 0.5;
 
   if (enclosingEllipse) {
-    // Guarantee every diagonal anatomical corner (iliac crest, ribcage, scapula) lies inside the ellipse
+    // Silhouette-preserving enclosing ellipse: keep front-facing width rx sleek (+<=9%)
+    // and absorb diagonal rib/iliac squircle corners primarily into depth rz so waists never look barrel-wide.
     let maxNorm = 1;
     for (let i = 0; i < pos.count; i++) {
       const y = pos.getY(i);
       if (Math.abs(y - targetY) > halfBand) continue;
       const x = Math.abs(pos.getX(i));
-      if (x > maxAbsX) continue;
+      if (x > effectiveMaxX) continue;
       const dz = pos.getZ(i) - zOffset;
       const norm = Math.hypot(x / rx, dz / rz);
       if (norm > maxNorm) maxNorm = norm;
     }
-    const inflate = Math.min(1.24, maxNorm);
-    rx *= inflate;
-    rz *= inflate;
+    if (maxNorm > 1) {
+      const rxScale = Math.min(1.09, 1 + (maxNorm - 1) * 0.42);
+      rx *= rxScale;
+      let neededRz = rz;
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        if (Math.abs(y - targetY) > halfBand) continue;
+        const x = Math.abs(pos.getX(i));
+        if (x > effectiveMaxX) continue;
+        const dz = Math.abs(pos.getZ(i) - zOffset);
+        const u = Math.min(0.985, x / rx);
+        const rem = Math.sqrt(Math.max(0.03, 1 - u * u));
+        const reqRz = dz / rem;
+        if (reqRz > neededRz) neededRz = reqRz;
+      }
+      rz = Math.min(rz * 1.28, neededRz);
+    }
   }
 
   return { rx, rz, zOffset, count };
@@ -292,6 +329,23 @@ export function deformGlbMannequin(
   const out = base.geometry.clone();
   const pos = out.getAttribute('position') as THREE.BufferAttribute;
 
+  const smoothstep = (edge0: number, edge1: number, val: number): number => {
+    const denom = edge1 - edge0;
+    if (Math.abs(denom) < 1e-6) return val >= edge1 ? 1 : 0;
+    const t = Math.min(1, Math.max(0, (val - edge0) / denom));
+    return t * t * (3 - 2 * t);
+  };
+
+  // Fashion runway posture pivots (straightens splayed MakeHuman legs & lowers wide 38° A-pose arms)
+  const shoulderPivotY = targetCrotchY + (m.shoulderY - m.crotchY) * upperScaleY + lift;
+  const shoulderPivotX = Math.max(m.chestRx * chestSx * 1.06, targetShoulderHalfW * 0.78);
+  const hipPivotX = Math.max(0.085, hipTarget.rx * 0.52);
+  const legAdductRad = 0.068; // ~3.9° inward -> clean vertical trouser fall
+  const hipShoulderExcess = Math.max(0, hipTarget.rx - shoulderPivotX);
+  const armRelaxRad = Math.max(0.18, 0.32 - hipShoulderExcess * 1.2); // ~16-18° downward -> natural editorial hang
+
+  let minDeformedY = Number.POSITIVE_INFINITY;
+
   for (let i = 0; i < pos.count; i++) {
     const x0 = pos.getX(i);
     const y0 = pos.getY(i);
@@ -354,7 +408,61 @@ export function deformGlbMannequin(
       }
     }
 
+    // 3. Relaxed fashion standing pose:
+    //    (a) Gently adduct splayed legs so trousers drape vertically like editorial mannequins
+    if (y < targetCrotchY + 0.03 && Math.abs(x) > 0.008) {
+      const wLeg = smoothstep(targetCrotchY + 0.03, targetCrotchY - 0.09, y);
+      if (wLeg > 0) {
+        const side = Math.sign(x);
+        const pivotY = targetCrotchY + 0.04;
+        const dx = Math.abs(x) - hipPivotX;
+        const dy = y - pivotY;
+        const ang = legAdductRad * wLeg;
+        const cosA = Math.cos(ang);
+        const sinA = Math.sin(ang);
+        // Rotate inward toward midline (-dx when dy < 0)
+        const nextAbsX = hipPivotX + dx * cosA + dy * sinA;
+        const nextY = pivotY - dx * sinA + dy * cosA;
+        // Clamp inner leg clearance safely away from midline x = 0
+        x = side * Math.max(0.012, nextAbsX);
+        y = nextY;
+      }
+    }
+
+    //    (b) Gently relax outstretched A-pose arms downward around shoulder joint.
+    //        Start cleanly outside the axillary fold so bare underarms stay silky-smooth and hips are untouched.
+    const upperStart = Math.max(m.chestRx * 1.24, m.shoulderHalfW * 0.82);
+    const lowerStart = Math.max(m.chestRx * 1.32, cutoffX * 0.98);
+    const armHeightBlend = smoothstep(0.68, 0.78, hFrac);
+    const baseArmStartX = lowerStart * (1 - armHeightBlend) + upperStart * armHeightBlend;
+    if (hFrac > 0.43 && hFrac < 0.87 && absX > baseArmStartX) {
+      const wArm = smoothstep(baseArmStartX, baseArmStartX + 0.095, absX);
+      if (wArm > 0) {
+        const side = Math.sign(x);
+        const dx = Math.abs(x) - shoulderPivotX;
+        const dy = y - shoulderPivotY;
+        const ang = armRelaxRad * wArm;
+        const cosA = Math.cos(ang);
+        const sinA = Math.sin(ang);
+        const nextAbsX = shoulderPivotX + dx * cosA + dy * sinA;
+        const nextY = shoulderPivotY - dx * sinA + dy * cosA;
+        x = side * nextAbsX;
+        y = nextY;
+      }
+    }
+
+    if (y < minDeformedY) minDeformedY = y;
     pos.setXYZ(i, x, y, z);
+  }
+
+  // Re-ground feet cleanly at y = 0 (or exact heel lift floor contact) after leg adduction
+  if (Number.isFinite(minDeformedY) && Math.abs(minDeformedY) > 1e-4) {
+    const floorShiftY = lift > 0 ? Math.max(0, -minDeformedY) : -minDeformedY;
+    if (Math.abs(floorShiftY) > 1e-4) {
+      for (let i = 0; i < pos.count; i++) {
+        pos.setY(i, pos.getY(i) + floorShiftY);
+      }
+    }
   }
 
   pos.needsUpdate = true;
@@ -381,31 +489,87 @@ export function extractBodyLandmarksFromGlb(
   const H = Math.max(1.0, bb.max.y - bb.min.y);
   const lift = fallback.heelElevationM;
 
-  // Dense 15-station torso sampling from crotch to neck so curved hips/iliac crest never poke through
-  const torsoSpan = Math.max(0.35, fallback.neckBaseY - fallback.crotchY);
+  // 1. Detect true anatomical neck base height directly from the deformed GLB
+  //    (where torso width drops cleanly below 45% of shoulder half-width above shoulderY).
+  let neckBaseY = fallback.neckBaseY;
+  let neckSlice = measureSliceCore(pos, neckBaseY, 0.016, 0.14, false);
+  for (let probeY = fallback.shoulderY + 0.02; probeY <= bb.max.y - 0.14; probeY += 0.012) {
+    const s = measureSliceCore(pos, probeY, 0.014, 0.24, false);
+    if (s.count >= 6 && s.rx < Math.max(0.085, fallback.shoulderHalfWidthM * 0.44)) {
+      neckBaseY = probeY;
+      neckSlice = s;
+      break;
+    }
+  }
+  const trueShoulderY = Math.min(neckBaseY - 0.06, Math.max(fallback.shoulderY, neckBaseY - 0.095));
+
+  // 2. Measure clean mid-chest torso width (strictly inside armpit gap) to bound armpit/deltoid slices
+  const chestProbe = measureSliceCore(
+    pos,
+    fallback.chestY,
+    0.02,
+    Math.max(torsoArmCutoffX(0.725, H), fallback.sampleTorsoAtY(fallback.chestY).rx * 1.25),
+    false,
+  );
+  const ribcageMaxX = Math.max(fallback.sampleTorsoAtY(fallback.chestY).rx * 1.12, chestProbe.rx * 1.16);
+
+  // 3. Dense 16-station torso sampling from crotch up to true neckBaseY with zero bicep/forearm spikes.
+  const torsoSpan = Math.max(0.35, neckBaseY - fallback.crotchY);
   const torsoRings: CrossSection[] = [];
-  const stationCount = 14;
+  const stationCount = 16;
   for (let idx = 0; idx <= stationCount; idx++) {
     const t = idx / stationCount;
     const y = fallback.crotchY + torsoSpan * t;
-    const frac = Math.min(0.86, Math.max(0.45, (y - lift) / Math.max(1.0, H - lift)));
-    const fb = fallback.sampleTorsoAtY(y);
-    const slice = measureSliceCore(pos, y, 0.022, torsoArmCutoffX(frac, H), true);
-    if (slice.count < 6) {
-      torsoRings.push(fb);
+    const fb = fallback.sampleTorsoAtY(Math.min(fallback.neckBaseY, y));
+
+    if (idx === stationCount) {
+      // Exact true anatomical neck ring at neckBaseY (never trapezius/shoulder width!)
+      torsoRings.push({
+        y: neckBaseY,
+        rx: Math.min(0.078, Math.max(0.048, neckSlice.rx + 0.004)),
+        rz: Math.min(0.082, Math.max(0.052, neckSlice.rz + 0.004)),
+        zOffset: neckSlice.zOffset,
+      });
+      continue;
+    }
+
+    // Below armpit: sorted-X 3cm gap detector isolates torso cleanly from hands/forearms.
+    // At/above armpit: bound strictly inside deltoid attachment so upper arms never spike torsoRings!
+    let armExcludeX: number;
+    if (y < fallback.armpitY - 0.015) {
+      armExcludeX = Math.max(0.28, fb.rx * 1.38 + 0.03);
+    } else if (y < trueShoulderY - 0.015) {
+      armExcludeX = Math.min(fallback.shoulderHalfWidthM * 1.05, ribcageMaxX + 0.018);
     } else {
-      // Exact enclosing ellipse + 4mm anatomical clearance prevents hip/rib diagonal poke-through
+      const neckT = Math.min(1, Math.max(0, (y - (trueShoulderY - 0.015)) / Math.max(0.04, neckBaseY - (trueShoulderY - 0.015))));
+      armExcludeX = ribcageMaxX * (1 - neckT) + 0.085 * neckT;
+    }
+
+    const slice = measureSliceCore(pos, y, 0.02, armExcludeX, true);
+    if (slice.count < 6) {
+      torsoRings.push({ ...fb, y });
+    } else {
       torsoRings.push({
         y,
-        rx: Math.max(fb.rx * 0.9, slice.rx + 0.004),
-        rz: Math.max(fb.rz * 0.9, slice.rz + 0.004),
+        rx: Math.max(fb.rx * 0.82, slice.rx + 0.004),
+        rz: Math.max(fb.rz * 0.82, slice.rz + 0.004),
         zOffset: slice.zOffset,
       });
     }
   }
 
-  // Measure actual leg center X & limb radii from right-leg vertices (+X below crotch)
-  const measureLegBand = (targetY: number): { cx: number; r: number } | null => {
+  // Detect true narrowest waistY between hipY and chestY directly from measured torsoRings
+  let measuredWaistY = fallback.waistY;
+  let minWaistRx = Number.POSITIVE_INFINITY;
+  for (const r of torsoRings) {
+    if (r.y >= fallback.hipY + 0.05 && r.y <= fallback.chestY - 0.02 && r.rx < minWaistRx) {
+      minWaistRx = r.rx;
+      measuredWaistY = r.y;
+    }
+  }
+
+  // Measure actual leg center (X, Z) & limb radii from right-leg vertices (+X below crotch)
+  const measureLegBand = (targetY: number): { cx: number; cz: number; r: number } | null => {
     let minX = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
     let minZ = Number.POSITIVE_INFINITY;
@@ -415,7 +579,7 @@ export function extractBodyLandmarksFromGlb(
       const y = pos.getY(i);
       if (Math.abs(y - targetY) > 0.022) continue;
       const x = pos.getX(i);
-      if (x < 0.008 || x > H * 0.24) continue;
+      if (x < 0.008 || x > H * 0.21) continue;
       const z = pos.getZ(i);
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
@@ -426,7 +590,11 @@ export function extractBodyLandmarksFromGlb(
     if (count < 4) return null;
     const rx = (maxX - minX) * 0.5;
     const rz = (maxZ - minZ) * 0.5;
-    return { cx: (minX + maxX) * 0.5, r: Math.max(rx, rz) };
+    return {
+      cx: (minX + maxX) * 0.5,
+      cz: (minZ + maxZ) * 0.5,
+      r: Math.max(rx, rz),
+    };
   };
 
   const thighM = measureLegBand(fallback.midThighY);
@@ -439,60 +607,102 @@ export function extractBodyLandmarksFromGlb(
     ? Math.max(thighM.r + 0.005, thighM.cx)
     : fallback.legCenterOffsetXM;
   const footCenterOffsetXM = footM?.cx ?? ankleM?.cx ?? legCenterOffsetXM;
-  const thighRadiusM = thighM ? Math.max(0.055, thighM.r + 0.004) : fallback.thighRadiusM;
-  const kneeRadiusM = kneeM ? Math.max(0.04, kneeM.r + 0.004) : fallback.kneeRadiusM;
-  const calfRadiusM = calfM ? Math.max(0.042, calfM.r + 0.004) : fallback.calfRadiusM;
+  const thighRadiusM = thighM ? Math.max(0.055, thighM.r + 0.005) : fallback.thighRadiusM;
+  const kneeRadiusM = kneeM ? Math.max(0.04, kneeM.r + 0.005) : fallback.kneeRadiusM;
+  const calfRadiusM = calfM ? Math.max(0.042, calfM.r + 0.005) : fallback.calfRadiusM;
   const ankleRadiusM = ankleM ? Math.max(0.028, ankleM.r + 0.004) : fallback.ankleRadiusM;
 
-  // Measure actual arm spline from right-arm vertices (x > torsoEdge in upper-body height band)
-  const sampleArmAtX = (xTarget: number, halfW: number): { pt: [number, number, number]; r: number } | null => {
-    let sx = 0;
-    let sy = 0;
-    let sz = 0;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
-    let count = 0;
-    for (let i = 0; i < pos.count; i++) {
-      const y = pos.getY(i);
-      if (y < fallback.hipY || y > fallback.neckBaseY) continue;
-      const x = pos.getX(i);
-      if (Math.abs(x - xTarget) > halfW) continue;
-      sx += x;
-      sy += y;
-      sz += pos.getZ(i);
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-      count++;
-    }
-    if (count < 4) return null;
-    return {
-      pt: [sx / count, sy / count, sz / count],
-      r: Math.max(0.024, (maxY - minY) * 0.5),
-    };
+  const shoulderRing = interpolateCrossSection(torsoRings, trueShoulderY);
+  const shoulderHalfWidthM = Math.max(fallback.shoulderHalfWidthM * 0.92, ribcageMaxX * 1.06);
+
+  // Measure actual relaxed arm spline by sampling right-arm vertices strictly outside the torso
+  // along diagonal bands from shoulder joint toward the furthest fingertip.
+  const hipTorsoRx = interpolateCrossSection(torsoRings, fallback.hipY).rx;
+  const isRightArmVertex = (x: number, y: number): boolean => {
+    if (y < fallback.crotchY - 0.14 || y > trueShoulderY + 0.06) return false;
+    const localTorsoRx =
+      y >= fallback.crotchY ? interpolateCrossSection(torsoRings, y).rx : hipTorsoRx;
+    return x > Math.min(localTorsoRx + 0.008, ribcageMaxX + 0.015);
   };
 
-  // Find furthest arm X extent (fingertip) so we can sample shoulder, elbow, and wrist cleanly
-  let maxArmX = 0;
+  let tipX = 0;
+  let tipY = fallback.hipY;
+  let tipZ = 0;
+  let maxDistSq = 0;
+  const shAnchorX = shoulderHalfWidthM * 0.96;
+  const shAnchorY = trueShoulderY - 0.02;
+  const shAnchorZ = shoulderRing.zOffset ?? 0;
+
   for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
     const y = pos.getY(i);
-    if (y >= fallback.hipY && y <= fallback.neckBaseY) {
-      const x = pos.getX(i);
-      if (x > maxArmX) maxArmX = x;
+    if (!isRightArmVertex(x, y)) continue;
+    const z = pos.getZ(i);
+    const dSq = (x - shAnchorX) ** 2 + (y - shAnchorY) ** 2 + (z - shAnchorZ) ** 2;
+    if (dSq > maxDistSq) {
+      maxDistSq = dSq;
+      tipX = x;
+      tipY = y;
+      tipZ = z;
     }
   }
 
-  const shoulderRing = torsoRings[7] ?? fallback.sampleTorsoAtY(fallback.shoulderY);
-  const shoulderHalfWidthM = Math.max(fallback.shoulderHalfWidthM * 0.9, shoulderRing.rx);
+  const armVecX = tipX - shAnchorX;
+  const armVecY = tipY - shAnchorY;
+  const armVecZ = tipZ - shAnchorZ;
+  const armTotalDist = Math.hypot(armVecX, armVecY, armVecZ);
+
+  const sampleArmAtDist = (
+    targetFrac: number,
+    halfBandM: number,
+  ): { pt: [number, number, number]; r: number } | null => {
+    const ux = armVecX / Math.max(1e-4, armTotalDist);
+    const uy = armVecY / Math.max(1e-4, armTotalDist);
+    const uz = armVecZ / Math.max(1e-4, armTotalDist);
+    const targetDist = targetFrac * armTotalDist;
+
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    let count = 0;
+    const pts: Array<[number, number, number]> = [];
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      if (!isRightArmVertex(x, y)) continue;
+      const z = pos.getZ(i);
+      const proj = (x - shAnchorX) * ux + (y - shAnchorY) * uy + (z - shAnchorZ) * uz;
+      if (Math.abs(proj - targetDist) > halfBandM) continue;
+      sx += x;
+      sy += y;
+      sz += z;
+      pts.push([x, y, z]);
+      count++;
+    }
+    if (count < 4) return null;
+    const cx = sx / count;
+    const cy = sy / count;
+    const cz = sz / count;
+    let maxR = 0.024;
+    for (const [px, py, pz] of pts) {
+      const dx = px - cx;
+      const dy = py - cy;
+      const dz = pz - cz;
+      const along = dx * ux + dy * uy + dz * uz;
+      const perpSq = Math.max(0, dx * dx + dy * dy + dz * dz - along * along);
+      const r = Math.sqrt(perpSq);
+      if (r > maxR) maxR = r;
+    }
+    return { pt: [cx, cy, cz], r: maxR };
+  };
 
   let leftArm = fallback.leftArm;
   let rightArm = fallback.rightArm;
 
-  if (maxArmX > shoulderHalfWidthM + 0.18) {
-    const shX = shoulderHalfWidthM * 0.98;
-    const armSpanX = maxArmX - shX;
-    const sShoulder = sampleArmAtX(shX + armSpanX * 0.08, 0.025);
-    const sElbow = sampleArmAtX(shX + armSpanX * 0.44, 0.028);
-    const sWrist = sampleArmAtX(shX + armSpanX * 0.78, 0.028);
+  if (armTotalDist > 0.35) {
+    const sShoulder = sampleArmAtDist(0.08, 0.032);
+    const sElbow = sampleArmAtDist(0.46, 0.032);
+    const sWrist = sampleArmAtDist(0.8, 0.03);
 
     if (sShoulder && sElbow && sWrist) {
       const p0 = new THREE.Vector3(...sShoulder.pt);
@@ -512,9 +722,9 @@ export function extractBodyLandmarksFromGlb(
         direction: [side * d0.x, d0.y, d0.z],
         forearmDirection: [side * d1.x, d1.y, d1.z],
         lengthM: totalLen,
-        bicepRadiusM: Math.max(0.032, sShoulder.r + 0.002),
-        elbowRadiusM: Math.max(0.028, sElbow.r + 0.002),
-        wristRadiusM: Math.max(0.022, sWrist.r + 0.002),
+        bicepRadiusM: Math.max(0.034, Math.min(0.068, sShoulder.r + 0.004)),
+        elbowRadiusM: Math.max(0.03, Math.min(0.058, sElbow.r + 0.004)),
+        wristRadiusM: Math.max(0.024, Math.min(0.045, sWrist.r + 0.004)),
       });
       rightArm = makeGlbArm(1);
       leftArm = makeGlbArm(-1);
@@ -524,10 +734,17 @@ export function extractBodyLandmarksFromGlb(
   return {
     ...fallback,
     heelElevationM: lift,
+    waistY: measuredWaistY,
+    shoulderY: trueShoulderY,
+    neckBaseY,
     shoulderHalfWidthM,
     torsoRings,
     legCenterOffsetXM,
     footCenterOffsetXM,
+    thighCenterZM: thighM?.cz ?? 0,
+    kneeCenterZM: kneeM?.cz ?? 0,
+    calfCenterZM: calfM?.cz ?? 0,
+    ankleCenterZM: ankleM?.cz ?? 0,
     thighRadiusM,
     kneeRadiusM,
     calfRadiusM,

@@ -10,6 +10,8 @@ export interface LoftRing {
   /** Optional custom radial/vertical modulation by angle theta (0 = front +Z, PI/2 = +X, PI = back -Z) */
   yMod?: (theta: number) => number;
   rMod?: (theta: number) => number;
+  /** Optional vertex-color AO multiplier (e.g. 0.84 in fold valleys, 1.0 on crests) */
+  shadeMod?: (theta: number) => number;
 }
 
 export interface LoftOptions {
@@ -26,7 +28,7 @@ export interface LoftOptions {
 
 /**
  * Generates an outward-wound BufferGeometry lofted through arbitrary elliptical rings
- * with clean [0..1] UV coordinates and optional open-front angular spans.
+ * with clean [0..1] UV coordinates, subtle vertex-color fold AO, and optional open-front spans.
  */
 export function loftRingsToGeometry(
   rings: LoftRing[],
@@ -82,6 +84,7 @@ export function loftRingsToGeometry(
 
   const positions: number[] = [];
   const uvs: number[] = [];
+  const colors: number[] = [];
   const indices: number[] = [];
 
   const rowLen = segs + 1;
@@ -102,6 +105,7 @@ export function loftRingsToGeometry(
       const x = (ring.xOffset ?? 0) + Math.sin(theta) * ring.rx * rScale;
       const z = (ring.zOffset ?? 0) + Math.cos(theta) * ring.rz * rScale;
       const y = ring.y + (ring.yMod ? ring.yMod(theta) : 0);
+      const shade = Math.min(1.06, Math.max(0.62, ring.shadeMod ? ring.shadeMod(theta) : 1));
 
       let u: number;
       if (uvMode === 'front_back_atlas') {
@@ -117,6 +121,7 @@ export function loftRingsToGeometry(
 
       positions.push(x, y, z);
       uvs.push(Math.min(1, Math.max(0, u)), v);
+      colors.push(shade, shade, shade);
     }
   }
 
@@ -142,6 +147,7 @@ export function loftRingsToGeometry(
     const centerIdx = positions.length / 3;
     positions.push(ring.xOffset ?? 0, ring.y, ring.zOffset ?? 0);
     uvs.push(0.5, 0);
+    colors.push(0.95, 0.95, 0.95);
     for (let s = 0; s < segs; s++) {
       const i0 = s;
       const i1 = s + 1;
@@ -160,6 +166,7 @@ export function loftRingsToGeometry(
     const centerIdx = positions.length / 3;
     positions.push(ring.xOffset ?? 0, ring.y, ring.zOffset ?? 0);
     uvs.push(0.5, 1);
+    colors.push(0.95, 0.95, 0.95);
     for (let s = 0; s < segs; s++) {
       const i0 = baseRow + s;
       const i1 = baseRow + s + 1;
@@ -175,6 +182,7 @@ export function loftRingsToGeometry(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -408,6 +416,8 @@ export interface CurvedLimbStation {
   rx: number;
   rz?: number;
   v?: number;
+  shade?: number;
+  wrinkleAmp?: number;
 }
 
 /**
@@ -425,6 +435,7 @@ export function buildCurvedLimbTube(params: {
   const rowLen = segs + 1;
   const positions: number[] = [];
   const uvs: number[] = [];
+  const colors: number[] = [];
   const indices: number[] = [];
 
   if (stations.length < 2) {
@@ -458,16 +469,25 @@ export function buildCurvedLimbTube(params: {
     const rx = Math.max(0.002, st.rx);
     const rz = Math.max(0.002, st.rz ?? st.rx);
     const v = st.v !== undefined ? st.v : i / Math.max(1, stations.length - 1);
+    const baseShade = st.shade ?? 1;
+    const wAmp = st.wrinkleAmp ?? 0;
 
     for (let s = 0; s <= segs; s++) {
       const frac = s / segs;
       const theta = s === segs ? 0 : frac * Math.PI * 2;
+      const wave =
+        wAmp > 0
+          ? Math.sin(theta * 3 + i * 1.1) * 0.6 + Math.cos(theta * 5 - i * 0.8) * 0.4
+          : 0;
+      const rMod = 1 + wAmp * wave;
       const pt = center
         .clone()
-        .addScaledVector(frameU, Math.cos(theta) * rx)
-        .addScaledVector(frameV, Math.sin(theta) * rz);
+        .addScaledVector(frameU, Math.cos(theta) * rx * rMod)
+        .addScaledVector(frameV, Math.sin(theta) * rz * rMod);
       positions.push(pt.x, pt.y, pt.z);
       uvs.push(frac, Math.min(1, Math.max(0, v)));
+      const sh = Math.min(1.04, Math.max(0.76, baseShade + wave * wAmp * 0.9));
+      colors.push(sh, sh, sh);
     }
   }
 
@@ -489,6 +509,8 @@ export function buildCurvedLimbTube(params: {
     const cIdx = positions.length / 3;
     positions.push(dome.x, dome.y, dome.z);
     uvs.push(0.5, 0);
+    const sh = st.shade ?? 1;
+    colors.push(sh, sh, sh);
     for (let s = 0; s < segs; s++) {
       indices.push(cIdx, s + 1, s);
     }
@@ -502,6 +524,8 @@ export function buildCurvedLimbTube(params: {
     const cIdx = positions.length / 3;
     positions.push(dome.x, dome.y, dome.z);
     uvs.push(0.5, 1);
+    const sh = st.shade ?? 1;
+    colors.push(sh, sh, sh);
     for (let s = 0; s < segs; s++) {
       indices.push(cIdx, base + s, base + s + 1);
     }
@@ -510,6 +534,7 @@ export function buildCurvedLimbTube(params: {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -520,6 +545,14 @@ export function buildCurvedLimbTube(params: {
  *   1. Left and right leg tubes with strictly separated inner centers (never interpenetrate across x=0)
  *   2. Explicit crotch saddle bridge welding inner thighs across x=0 at crotchY
  *   3. Unified pelvis-to-waistband loft seamlessly rising from crotchY to topY
+ */
+/**
+ * Builds a TRUE SINGLE-MESH CONTINUOUS MANIFOLD tailored trouser / short bifurcation:
+ *   - One continuous closed topology from waistband -> hips -> crotch saddle -> left & right legs
+ *     sharing exact vertex indices across the bifurcation ring (ZERO horizontal shelf or seam!)
+ *   - Tracks real anatomical leg (X, Z) centerlines from thigh -> knee -> calf -> ankle
+ *   - Adds structured waistband with belt loops, tailored front pleats, center fly stitch,
+ *     organic vertical gravity drape folds, turned-under hem thickness, and subtle vertex-color AO.
  */
 export function buildYSaddleLowerBody(params: {
   hemY: number;
@@ -536,179 +569,421 @@ export function buildYSaddleLowerBody(params: {
   waistRz: number;
   minLegCenterOffsetX: number;
   footCenterOffsetX?: number;
+  waistCenterZ?: number;
+  pelvisCenterZ?: number;
+  thighCenterZ?: number;
+  kneeCenterZ?: number;
+  calfCenterZ?: number;
+  ankleCenterZ?: number;
+  pleated?: boolean;
   radialSegments?: number;
   capLegs?: boolean;
 }): THREE.BufferGeometry {
-  const segs = Math.max(16, params.radialSegments ?? 24);
-  // Keep trouser legs centered on the anatomical leg axis while allowing smooth hip drape
-  const clampedLegOffsetX = Math.max(
+  const halfN = Math.max(12, Math.round((params.radialSegments ?? 32) / 2)); // 16 per half -> 32 around waist
+  const fullN = halfN * 2;
+  const innerM = 8; // inner-thigh saddle arc segments
+  const legRingLen = halfN + innerM;
+
+  const smoothstep = (e0: number, e1: number, x: number) => {
+    const denom = e1 - e0;
+    if (Math.abs(denom) < 1e-6) return x >= e1 ? 1 : 0;
+    const t = Math.min(1, Math.max(0, (x - e0) / denom));
+    return t * t * (3 - 2 * t);
+  };
+
+  const legCenterX0 = Math.max(
     params.minLegCenterOffsetX,
-    Math.min(params.minLegCenterOffsetX + 0.015, params.hipRx * 0.5),
+    Math.min(params.minLegCenterOffsetX + 0.012, params.hipRx * 0.48),
   );
-  const footOffsetX = Math.max(clampedLegOffsetX, params.footCenterOffsetX ?? clampedLegOffsetX);
-  // Prevent inner thighs from crossing x = 0 while preserving generous outer thigh silhouette
-  const maxInnerHalf = Math.max(0.055, clampedLegOffsetX - 0.002);
-  const legInnerClamp = (r: number) => Math.min(r, maxInnerHalf);
-  const topLegRx = legInnerClamp(params.thighRadiusM * 0.98);
-  const topLegRz = Math.max(params.thighRadiusM * 0.96, params.hipRz * 0.84);
-  // Match pelvis lower rim cleanly to the outer span of both leg tubes (zero horizontal shelf)
-  const legPairOuterX = clampedLegOffsetX + topLegRx;
-  const saddleRx = Math.max(legPairOuterX, params.hipRx * 0.92);
-  const saddleRz = Math.max(topLegRz, params.hipRz * 0.92);
-  const hipRx = Math.max(params.hipRx, saddleRx);
-  const hipRz = Math.max(params.hipRz, saddleRz);
+  const footOffsetX = Math.max(legCenterX0 * 0.92, params.footCenterOffsetX ?? legCenterX0);
+  const maxInnerHalf = Math.max(0.052, legCenterX0 - 0.003);
+  const clampR = (r: number) => Math.min(r, maxInnerHalf);
+
+  const thighRx = clampR(params.thighRadiusM * 0.99);
+  const thighRz = Math.max(params.thighRadiusM * 1.04, params.hipRz * 0.88);
+  const kneeRx = clampR(params.kneeRadiusM);
+  const kneeRz = params.kneeRadiusM * 1.02;
+  const hemRx = clampR(params.hemRadiusM);
+  const hemRz = params.hemRadiusM * 0.98;
+
+  const hipRx = Math.max(params.hipRx, legCenterX0 + thighRx * 0.96);
+  const hipRz = Math.max(params.hipRz, thighRz * 1.04);
+  const waistRx = params.waistRx;
+  const waistRz = params.waistRz;
+  const pelvisZ = params.pelvisCenterZ ?? 0;
+  const waistZ = params.waistCenterZ ?? pelvisZ;
+  const thighZ = params.thighCenterZ ?? pelvisZ;
+  const kneeZ = params.kneeCenterZ ?? thighZ;
+  const calfZ = params.calfCenterZ ?? kneeZ;
+  const ankleZ = params.ankleCenterZ ?? calfZ;
 
   const legSpan = Math.max(0.06, params.crotchY - params.hemY);
-  const hasKnee = params.kneeY > params.hemY + 0.04 && params.kneeY < params.crotchY - 0.04;
+  const pelvisSpan = Math.max(0.12, params.waistY - params.crotchY);
+  const pleated = params.pleated ?? true;
 
-  const legCenterAtY = (y: number): number => {
-    const tDown = Math.min(1, Math.max(0, (params.crotchY - y) / Math.max(0.2, params.crotchY)));
-    return clampedLegOffsetX + (footOffsetX - clampedLegOffsetX) * tDown;
-  };
-
-  // Shift top leg ring outward just enough so its outer edge flows seamlessly into saddleRx
-  const topLegCenterX = Math.max(clampedLegOffsetX, saddleRx - topLegRx);
-
-  const makeLegRings = (side: -1 | 1): LoftRing[] => {
-    const rings: LoftRing[] = [
-      {
-        y: params.hemY,
-        rx: legInnerClamp(params.hemRadiusM),
-        rz: params.hemRadiusM * 0.96,
-        xOffset: side * legCenterAtY(params.hemY),
-        v: 0,
-      },
-    ];
-    if (hasKnee) {
-      const vKnee = (params.kneeY - params.hemY) / legSpan;
-      rings.push({
-        y: params.kneeY,
-        rx: legInnerClamp(params.kneeRadiusM),
-        rz: params.kneeRadiusM * 0.96,
-        xOffset: side * legCenterAtY(params.kneeY),
-        v: vKnee * 0.72,
-      });
+  const pelvisZAtY = (y: number): number => {
+    if (y >= params.hipY) {
+      const k = Math.min(1, Math.max(0, (y - params.hipY) / Math.max(0.04, params.waistY - params.hipY)));
+      return pelvisZ + (waistZ - pelvisZ) * k;
     }
-    const midY = params.crotchY - legSpan * 0.16;
-    const midCenterX = legCenterAtY(midY) * 0.5 + topLegCenterX * 0.5;
-    rings.push({
-      y: midY,
-      rx: legInnerClamp(params.thighRadiusM * 0.97),
-      rz: Math.max(params.thighRadiusM * 0.95, topLegRz * 0.96),
-      xOffset: side * midCenterX,
-      v: 0.65,
-    });
-    rings.push({
-      y: params.crotchY + 0.014,
-      rx: topLegRx,
-      rz: topLegRz,
-      xOffset: side * topLegCenterX,
-      v: 0.72,
-    });
-    return rings;
+    const k = Math.min(1, Math.max(0, (params.hipY - y) / Math.max(0.04, params.hipY - params.crotchY)));
+    return pelvisZ + (thighZ - pelvisZ) * k;
   };
 
-  const leftLeg = loftRingsToGeometry(makeLegRings(-1), {
-    radialSegments: segs,
-    capBottom: params.capLegs ?? false,
-  });
-  const rightLeg = loftRingsToGeometry(makeLegRings(1), {
-    radialSegments: segs,
-    capBottom: params.capLegs ?? false,
-  });
+  const legXAtY = (y: number): number => {
+    const tDown = Math.min(1, Math.max(0, (params.crotchY - y) / Math.max(0.25, params.crotchY)));
+    return legCenterX0 + (footOffsetX - legCenterX0) * tDown;
+  };
 
-  // Explicit crotch saddle bridge panel tucked cleanly between inner thighs at x = 0
-  const bridgeHalfX = Math.max(0.015, topLegCenterX - topLegRx * 0.55);
-  const bridgeHalfZ = Math.min(saddleRz * 0.68, topLegRz * 0.76);
-  const yC = params.crotchY + 0.004;
-  const yUp = params.crotchY + 0.028;
-  const bPos = new Float32Array([
-    -bridgeHalfX, yC, bridgeHalfZ,
-    bridgeHalfX, yC, bridgeHalfZ,
-    bridgeHalfX, yC, -bridgeHalfZ,
-    -bridgeHalfX, yC, -bridgeHalfZ,
-    -bridgeHalfX * 1.06, yUp, bridgeHalfZ * 1.02,
-    bridgeHalfX * 1.06, yUp, bridgeHalfZ * 1.02,
-    bridgeHalfX * 1.06, yUp, -bridgeHalfZ * 1.02,
-    -bridgeHalfX * 1.06, yUp, -bridgeHalfZ * 1.02,
-  ]);
-  const bUv = new Float32Array([
-    0.45, 0.7, 0.55, 0.7, 0.55, 0.74, 0.45, 0.74,
-    0.45, 0.74, 0.55, 0.74, 0.55, 0.76, 0.45, 0.76,
-  ]);
-  const bIdx = [
-    // bottom saddle facing down
-    0, 3, 2, 0, 2, 1,
-    // front gusset
-    0, 1, 5, 0, 5, 4,
-    // back gusset
-    2, 3, 7, 2, 7, 6,
+  const legZAtY = (y: number): number => {
+    if (y >= params.crotchY) return pelvisZAtY(y);
+    const midThighY = params.crotchY - legSpan * 0.25;
+    const calfY = params.hemY + Math.max(0.05, (params.kneeY - params.hemY) * 0.55);
+    if (y >= midThighY) {
+      const k = (params.crotchY - y) / Math.max(0.04, params.crotchY - midThighY);
+      return pelvisZAtY(params.crotchY) + (thighZ - pelvisZAtY(params.crotchY)) * k;
+    }
+    if (y >= params.kneeY) {
+      const k = (midThighY - y) / Math.max(0.04, midThighY - params.kneeY);
+      return thighZ + (kneeZ - thighZ) * k;
+    }
+    if (y >= calfY) {
+      const k = (params.kneeY - y) / Math.max(0.04, params.kneeY - calfY);
+      return kneeZ + (calfZ - kneeZ) * k;
+    }
+    const k = (calfY - y) / Math.max(0.04, calfY - params.hemY);
+    return calfZ + (ankleZ - calfZ) * Math.min(1, Math.max(0, k));
+  };
+
+  const legRadiiAtY = (y: number): { rx: number; rz: number } => {
+    if (y >= params.kneeY) {
+      const k = Math.min(1, Math.max(0, (params.crotchY - y) / Math.max(0.04, params.crotchY - params.kneeY)));
+      return {
+        rx: thighRx + (kneeRx - thighRx) * k,
+        rz: thighRz + (kneeRz - thighRz) * k,
+      };
+    }
+    const k = Math.min(1, Math.max(0, (params.kneeY - y) / Math.max(0.04, params.kneeY - params.hemY)));
+    return {
+      rx: kneeRx + (hemRx - kneeRx) * k,
+      rz: kneeRz + (hemRz - kneeRz) * k,
+    };
+  };
+
+  // Tailored front pleats + fly ridge modulation by angle around waist (theta: 0 = front, PI = back)
+  const frontTailoring = (
+    theta: number,
+    yFracPelvis: number, // 0 at crotchY, 1 at waistY
+  ): { dr: number; shade: number } => {
+    const absTheta = Math.abs(Math.atan2(Math.sin(theta), Math.cos(theta)));
+    let dr = 0;
+    let shade = 1.0;
+
+    // Subtle front center fly placket & stitch crease (from waistband down near crotch)
+    if (absTheta < 0.22 && yFracPelvis > 0.14 && yFracPelvis < 0.9) {
+      const flyDist = absTheta / 0.12;
+      if (flyDist < 1) {
+        dr += 0.0028 * Math.cos(flyDist * Math.PI * 0.5);
+      }
+      const stitch = Math.exp(-Math.pow((theta - 0.1) / 0.032, 2));
+      shade -= 0.09 * stitch;
+    }
+
+    // Crisp double front pleats (like tailored wide trousers in CLO 3D)
+    if (pleated && yFracPelvis < 0.88) {
+      const pleatFade = Math.sin(Math.min(1, yFracPelvis / 0.88) * Math.PI * 0.85);
+      const p1 = Math.exp(-Math.pow((absTheta - 0.38) / 0.085, 2));
+      const p1Valley = Math.exp(-Math.pow((absTheta - 0.48) / 0.065, 2));
+      const p2 = Math.exp(-Math.pow((absTheta - 0.66) / 0.08, 2));
+      const p2Valley = Math.exp(-Math.pow((absTheta - 0.76) / 0.06, 2));
+      dr += (p1 * 0.0065 - p1Valley * 0.003 + p2 * 0.0045 - p2Valley * 0.002) * pleatFade;
+      shade += (p1 * 0.025 - p1Valley * 0.11 + p2 * 0.018 - p2Valley * 0.075) * pleatFade;
+    }
+
+    const sideSeam = Math.exp(-Math.pow((absTheta - Math.PI * 0.5) / 0.045, 2));
+    shade -= 0.045 * sideSeam;
+
+    return { dr, shade };
+  };
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const pushVert = (x: number, y: number, z: number, u: number, v: number, shade: number): number => {
+    const idx = positions.length / 3;
+    positions.push(x, y, z);
+    uvs.push(Math.min(1, Math.max(0, u)), Math.min(1, Math.max(0, v)));
+    const s = Math.min(1.05, Math.max(0.7, shade));
+    colors.push(s, s, s);
+    return idx;
+  };
+
+  const pushQuad = (u0: number, u1: number, d0: number, d1: number) => {
+    indices.push(d0, d1, u0);
+    indices.push(u0, d1, u1);
+  };
+
+  // --- 1. UPPER PELVIS ROWS (waistY down to crotchY) ---
+  const wbHeight = Math.min(0.036, pelvisSpan * 0.22);
+  const pelvisYs: number[] = [
+    params.waistY,
+    params.waistY - wbHeight * 0.5,
+    params.waistY - wbHeight,
+    params.waistY - wbHeight - (params.waistY - wbHeight - params.hipY) * 0.5,
+    params.hipY,
+    params.hipY - (params.hipY - params.crotchY) * 0.28,
+    params.hipY - (params.hipY - params.crotchY) * 0.56,
+    params.hipY - (params.hipY - params.crotchY) * 0.8,
+    params.crotchY,
   ];
-  const bridgeGeo = new THREE.BufferGeometry();
-  bridgeGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
-  bridgeGeo.setAttribute('uv', new THREE.BufferAttribute(bUv, 2));
-  bridgeGeo.setIndex(bIdx);
-  bridgeGeo.computeVertexNormals();
 
-  // Unified pelvis-to-waistband loft with smooth figure-8 crotch pinch (cos^4) & arched
-  // hip-to-thigh hem so the pelvis drapes seamlessly into both trouser legs with zero horizontal shelf.
-  const crotchPinch = (strength: number) => (theta: number) => {
-    const c = Math.cos(theta);
-    return 1 - strength * (c * c * c * c);
-  };
-  const crotchArchY = (dropM: number) => (theta: number) => {
-    const s = Math.sin(theta);
-    return -dropM * (s * s);
+  const crotchFrontZ = thighZ + thighRz * 0.86;
+  const crotchBackZ = thighZ - thighRz * 0.86;
+  const pelvisRows: number[][] = [];
+
+  for (let r = 0; r < pelvisYs.length; r++) {
+    const y = pelvisYs[r]!;
+    const yFrac = (y - params.crotchY) / pelvisSpan;
+    const vCoord = 0.72 + yFrac * 0.28;
+    const rowZ = pelvisZAtY(y);
+
+    let rx: number;
+    let rz: number;
+    if (y >= params.hipY) {
+      const k = (y - params.hipY) / Math.max(0.04, params.waistY - params.hipY);
+      const ease = k * k * (3 - 2 * k);
+      rx = hipRx + (waistRx - hipRx) * ease;
+      rz = hipRz + (waistRz - hipRz) * ease;
+    } else {
+      const k = (params.hipY - y) / Math.max(0.04, params.hipY - params.crotchY);
+      rx = hipRx + (legCenterX0 + thighRx - hipRx) * k * 0.65;
+      rz = hipRz + (thighRz - hipRz) * k * 0.45;
+    }
+
+    const isWaistband = r <= 1;
+    const isWaistSeam = r === 2;
+    const wbBoost = isWaistband ? 0.003 : 0;
+
+    const bifBlend = smoothstep(params.hipY, params.crotchY, y);
+    const row: number[] = [];
+
+    for (let k = 0; k < fullN; k++) {
+      const theta = (k / fullN) * Math.PI * 2;
+      const tail = frontTailoring(theta, yFrac);
+      const baseX = Math.sin(theta) * (rx + wbBoost + tail.dr);
+      const baseZ = rowZ + Math.cos(theta) * (rz + wbBoost + tail.dr);
+
+      let x = baseX;
+      let z = baseZ;
+      let shade = tail.shade;
+
+      if (isWaistSeam) shade -= 0.095;
+      else if (isWaistband) shade -= 0.025;
+
+      if (bifBlend > 0) {
+        const isRight = k <= halfN;
+        const side = isRight ? 1 : -1;
+        const localIdx = isRight ? k : fullN - k; // 0 = front, halfN = back
+        const alpha = (localIdx / halfN) * Math.PI;
+
+        // Center-front (localIdx=0) and center-back (localIdx=halfN) pinch ONLY at exact midline;
+        // front/back thigh domes stay full (1.06 * thighRz) so quadriceps never poke through!
+        const outerFade = Math.sin(alpha);
+        const legTargetX = side * (legCenterX0 * Math.pow(outerFade, 0.5) + thighRx * outerFade);
+        const midlinePinch = Math.pow(Math.cos(alpha), 6); // sharply localized to x=0 crotch crease!
+        const legTargetZ =
+          localIdx === 0
+            ? crotchFrontZ
+            : localIdx === halfN
+              ? crotchBackZ
+              : thighZ +
+                Math.cos(alpha) *
+                  (thighRz * (1.06 - 0.18 * midlinePinch) + Math.max(0, tail.dr));
+
+        x = baseX * (1 - bifBlend) + legTargetX * bifBlend;
+        z = baseZ * (1 - bifBlend) + legTargetZ * bifBlend;
+        const crotchProximity = Math.pow(Math.cos(alpha), 4) * bifBlend;
+        shade -= 0.11 * crotchProximity;
+      }
+
+      row.push(pushVert(x, y, z, k / fullN, vCoord, shade));
+    }
+    pelvisRows.push(row);
+  }
+
+  // Connect pelvis rows with outward quads
+  for (let r = 0; r < pelvisRows.length - 1; r++) {
+    const upper = pelvisRows[r]!;
+    const lower = pelvisRows[r + 1]!;
+    for (let k = 0; k < fullN; k++) {
+      const kNext = (k + 1) % fullN;
+      pushQuad(upper[k]!, upper[kNext]!, lower[k]!, lower[kNext]!);
+    }
+  }
+
+  // Subtle inward top waistband rim thickness centered strictly on waistZ
+  const wbInnerRow: number[] = [];
+  const wbTopRow = pelvisRows[0]!;
+  for (let k = 0; k < fullN; k++) {
+    const theta = (k / fullN) * Math.PI * 2;
+    const ix = Math.sin(theta) * Math.max(0.03, waistRx - 0.005);
+    const iz = waistZ + Math.cos(theta) * Math.max(0.03, waistRz - 0.005);
+    wbInnerRow.push(pushVert(ix, params.waistY - 0.004, iz, k / fullN, 1.0, 0.8));
+  }
+  for (let k = 0; k < fullN; k++) {
+    const kNext = (k + 1) % fullN;
+    pushQuad(wbInnerRow[k]!, wbInnerRow[kNext]!, wbTopRow[k]!, wbTopRow[kNext]!);
+  }
+
+  // --- 2. SHARED CROTCH SADDLE ARCH (connects back k=halfN to front k=0 along x=0) ---
+  const bifRow = pelvisRows[pelvisRows.length - 1]!;
+  const saddleVerts: number[] = []; // indices 1..innerM-1 (shared by both legs!)
+  for (let m = 1; m < innerM; m++) {
+    const t = m / innerM; // 0 = back crotch (k=halfN), 1 = front crotch (k=0)
+    const archY = params.crotchY - 0.011 * Math.sin(t * Math.PI);
+    const archZ = crotchBackZ + (crotchFrontZ - crotchBackZ) * t;
+    saddleVerts.push(pushVert(0, archY, archZ, 0.5, 0.7, 0.8));
+  }
+
+  // --- 3. CONTINUOUS LEFT & RIGHT LEG TUBES (sharing exact bifurcation & saddle vertices!) ---
+  const legSteps = 12;
+  const buildLegFromBifurcation = (side: 1 | -1) => {
+    // Top ring (step 0) reuses EXACT indices from pelvis bifRow + shared crotch saddle!
+    const topRing: number[] = [];
+    if (side === 1) {
+      // Right leg CCW viewed from above: front (0) -> right outer (1..halfN-1) -> back (halfN) -> saddle (back->front)
+      for (let i = 0; i <= halfN; i++) topRing.push(bifRow[i]!);
+      for (let m = 0; m < saddleVerts.length; m++) topRing.push(saddleVerts[m]!);
+    } else {
+      // Left leg CCW viewed from above: back (halfN) -> left outer (halfN+1..fullN-1) -> front (0) -> saddle (front->back)
+      for (let i = 0; i < halfN; i++) topRing.push(bifRow[halfN + i]!);
+      topRing.push(bifRow[0]!);
+      for (let m = saddleVerts.length - 1; m >= 0; m--) topRing.push(saddleVerts[m]!);
+    }
+
+    const legRows: number[][] = [topRing];
+
+    for (let st = 1; st <= legSteps; st++) {
+      const fracDown = st / legSteps; // 0 at crotch -> 1 at hem
+      const y = params.crotchY - legSpan * fracDown;
+      const vCoord = 0.71 * (1 - fracDown);
+      const cx = side * legXAtY(y);
+      const cz = legZAtY(y);
+      const { rx, rz } = legRadiiAtY(y);
+      // Smooth relaxation from bifurcation ring into full circular/draped trouser leg over top 24% of leg
+      const relax = smoothstep(0, 0.24, fracDown);
+      const row: number[] = [];
+
+      for (let j = 0; j < legRingLen; j++) {
+        // Angle around this leg's circumference matching the exact CCW ordering of topRing:
+        // Right leg: j=0 is front (theta=0), j=halfN/2 is +X (PI/2), j=halfN is back (PI), j=halfN+innerM/2 is -X (3PI/2)
+        // Left leg:  j=0 is back (theta=PI), j=halfN/2 is -X (3PI/2), j=halfN is front (2PI=0), j=halfN+innerM/2 is +X (PI/2)
+        let phi: number;
+        if (j <= halfN) {
+          const tOuter = j / halfN;
+          phi = side === 1 ? tOuter * Math.PI : Math.PI + tOuter * Math.PI;
+        } else {
+          const tInner = (j - halfN) / innerM;
+          phi = side === 1 ? Math.PI + tInner * Math.PI : tInner * Math.PI;
+        }
+
+        // Organic vertical gravity drape folds + front trouser crease fading softly from pleats down to hem
+        const frontCrease = Math.exp(-Math.pow(Math.atan2(Math.sin(phi), Math.cos(phi)) / 0.28, 2));
+        const drapeAmp = (0.0022 + 0.0034 * fracDown) * relax;
+        const drapeWave =
+          Math.cos(phi * 3 + side * 0.4) * 0.55 +
+          Math.cos(phi * 5 - side * 0.7) * 0.3 +
+          (pleated ? frontCrease * 0.75 * (1 - fracDown * 0.45) : 0);
+
+        const targetX = cx + Math.sin(phi) * (rx + drapeWave * drapeAmp);
+        const targetZ = cz + Math.cos(phi) * (rz + drapeWave * drapeAmp);
+
+        // Blend from topRing's exact X/Z near the crotch so transitions are silky smooth
+        const topIdx = topRing[j]!;
+        const topX = positions[topIdx * 3]!;
+        const topZ = positions[topIdx * 3 + 2]!;
+        let x = topX * (1 - relax) + targetX * relax;
+        const z = topZ * (1 - relax) + targetZ * relax;
+
+        // Guarantee inner trouser walls never cross midline x = 0
+        if (side === 1) x = Math.max(0.002, x);
+        else x = Math.min(-0.002, x);
+
+        // Subtle cloth fold & inner-leg ambient occlusion
+        const innerBias = side === 1 ? Math.max(0, -Math.sin(phi)) : Math.max(0, Math.sin(phi));
+        const hemShadow = st === legSteps ? 0.04 : 0;
+        const shade =
+          1.0 +
+          drapeWave * 0.045 * relax -
+          innerBias * 0.08 * (1 - fracDown * 0.45) -
+          hemShadow;
+
+        row.push(pushVert(x, y, z, j / legRingLen, vCoord, shade));
+      }
+      legRows.push(row);
+    }
+
+    // Connect all vertical leg rows cleanly
+    for (let st = 0; st < legRows.length - 1; st++) {
+      const upper = legRows[st]!;
+      const lower = legRows[st + 1]!;
+      for (let j = 0; j < legRingLen; j++) {
+        const jNext = (j + 1) % legRingLen;
+        pushQuad(upper[j]!, upper[jNext]!, lower[j]!, lower[jNext]!);
+      }
+    }
+
+    // Turned-under 4mm hem cuff rim at bottom of trouser leg so cuff edges look thick & tailored
+    const hemRow = legRows[legRows.length - 1]!;
+    const cxHem = side * legXAtY(params.hemY);
+    const czHem = legZAtY(params.hemY);
+    const hemInnerRow: number[] = [];
+    for (let j = 0; j < legRingLen; j++) {
+      const hIdx = hemRow[j]!;
+      const hx = positions[hIdx * 3]!;
+      const hz = positions[hIdx * 3 + 2]!;
+      const ix = cxHem + (hx - cxHem) * 0.93;
+      const iz = czHem + (hz - czHem) * 0.93;
+      hemInnerRow.push(pushVert(ix, params.hemY + 0.004, iz, j / legRingLen, 0, 0.76));
+    }
+    for (let j = 0; j < legRingLen; j++) {
+      const jNext = (j + 1) % legRingLen;
+      pushQuad(hemRow[j]!, hemRow[jNext]!, hemInnerRow[j]!, hemInnerRow[jNext]!);
+    }
   };
 
-  const upperRings: LoftRing[] = [
-    {
-      y: params.crotchY + 0.002,
-      rx: saddleRx * 0.995,
-      rz: topLegRz * 0.99,
-      v: 0.71,
-      rMod: crotchPinch(0.26),
-      yMod: crotchArchY(0.032),
-    },
-    {
-      y: params.crotchY + (params.hipY - params.crotchY) * 0.32,
-      rx: saddleRx * 0.62 + hipRx * 0.38,
-      rz: topLegRz * 0.55 + hipRz * 0.45,
-      v: 0.77,
-      rMod: crotchPinch(0.14),
-      yMod: crotchArchY(0.014),
-    },
-    {
-      y: params.crotchY + (params.hipY - params.crotchY) * 0.68,
-      rx: saddleRx * 0.2 + hipRx * 0.8,
-      rz: topLegRz * 0.2 + hipRz * 0.8,
-      v: 0.83,
-      rMod: crotchPinch(0.05),
-    },
-    { y: params.hipY, rx: hipRx, rz: hipRz, v: 0.88 },
-    {
-      y: params.hipY + (params.waistY - params.hipY) * 0.55,
-      rx: (hipRx + params.waistRx) / 2,
-      rz: (hipRz + params.waistRz) / 2,
-      v: 0.94,
-    },
-    { y: params.waistY, rx: params.waistRx, rz: params.waistRz, v: 1.0 },
+  buildLegFromBifurcation(1);
+  buildLegFromBifurcation(-1);
+
+  const trouserGeo = new THREE.BufferGeometry();
+  trouserGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  trouserGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  trouserGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  trouserGeo.setIndex(indices);
+  trouserGeo.computeVertexNormals();
+
+  // Add 5 subtle sculpted belt-loop tabs around the waistband
+  const parts: Array<{ geometry: THREE.BufferGeometry; materialIndex: number }> = [
+    { geometry: trouserGeo, materialIndex: 0 },
   ];
+  const loopAngles = [-0.52, 0.52, -1.52, 1.52, Math.PI];
+  for (const ang of loopAngles) {
+    const lx = Math.sin(ang) * (waistRx + 0.0055);
+    const lz = waistZ + Math.cos(ang) * (waistRz + 0.0055);
+    const loop = new THREE.BoxGeometry(0.01, wbHeight * 1.06, 0.0045);
+    loop.rotateY(ang);
+    loop.translate(lx, params.waistY - wbHeight * 0.5, lz);
+    parts.push({ geometry: loop, materialIndex: 0 });
+  }
 
-  const pelvisGeo = loftRingsToGeometry(upperRings, {
-    radialSegments: Math.max(36, segs),
-  });
-
-  return mergeGeometriesWithGroups([
-    { geometry: leftLeg, materialIndex: 0 },
-    { geometry: rightLeg, materialIndex: 0 },
-    { geometry: bridgeGeo, materialIndex: 0 },
-    { geometry: pelvisGeo, materialIndex: 0 },
-  ]);
+  return mergeGeometriesWithGroups(parts);
 }
 
 /**
- * Merges indexed BufferGeometries safely while preserving explicit Three.js material groups.
+ * Merges indexed BufferGeometries safely while preserving explicit Three.js material groups
+ * and vertex colors (defaulting to white [1, 1, 1] for any sub-geometry without colors).
  * Disposes intermediate source geometries automatically.
  */
 export function mergeGeometriesWithGroups(
@@ -728,6 +1003,7 @@ export function mergeGeometriesWithGroups(
   const positions = new Float32Array(totalVerts * 3);
   const normals = new Float32Array(totalVerts * 3);
   const uvs = new Float32Array(totalVerts * 2);
+  const colors = new Float32Array(totalVerts * 3);
   const indices = new Uint32Array(totalIndices);
 
   const merged = new THREE.BufferGeometry();
@@ -744,6 +1020,7 @@ export function mergeGeometriesWithGroups(
     }
     const norm = geo.getAttribute('normal');
     const uv = geo.getAttribute('uv');
+    const col = geo.getAttribute('color');
 
     for (let i = 0; i < pos.count; i++) {
       positions[(vertOffset + i) * 3] = pos.getX(i);
@@ -756,6 +1033,10 @@ export function mergeGeometriesWithGroups(
 
       uvs[(vertOffset + i) * 2] = uv ? Math.min(1, Math.max(0, uv.getX(i))) : 0.5;
       uvs[(vertOffset + i) * 2 + 1] = uv ? Math.min(1, Math.max(0, uv.getY(i))) : 0.5;
+
+      colors[(vertOffset + i) * 3] = col ? col.getX(i) : 1;
+      colors[(vertOffset + i) * 3 + 1] = col ? col.getY(i) : 1;
+      colors[(vertOffset + i) * 3 + 2] = col ? col.getZ(i) : 1;
     }
 
     const idx = geo.getIndex();
@@ -780,6 +1061,7 @@ export function mergeGeometriesWithGroups(
   merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   merged.setIndex(new THREE.BufferAttribute(indices, 1));
   merged.computeBoundingSphere();
   return merged;

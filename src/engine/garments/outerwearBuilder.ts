@@ -27,7 +27,10 @@ export function buildOuterwearMesh(
 ): GarmentMeshOutput {
   const gp = fit.geometryParams;
   const outerClearanceM = 0.011;
-  const hpsY = body.shoulderY + 0.018;
+  const hpsY = Math.min(
+    body.neckBaseY - 0.012,
+    body.shoulderY + Math.max(0.022, (body.neckBaseY - body.shoulderY) * 0.52),
+  );
   const hemY = Math.max(body.ankleY + 0.04, hpsY - gp.lengthM);
 
   const chestSpec = circumferenceToEllipseRadii(gp.chestCircM, 0.78);
@@ -64,20 +67,23 @@ export function buildOuterwearMesh(
     const baseRz = Math.max(specRz, under.rz + outerClearanceM);
 
     const frac = Math.min(1, Math.max(0, (y - hemY) / Math.max(0.05, hpsY - hemY)));
-    const isShoulderCap = frac > 0.9;
-    const capT = isShoulderCap ? (frac - 0.9) / 0.1 : 0;
+    const isShoulderCap = frac > 0.91;
+    const capT = isShoulderCap ? (frac - 0.91) / 0.09 : 0;
+    const capEase = capT * capT; // stay full across outer deltoid, then sweep cleanly into neck collar
     const shoulderPadBoost =
       item.subType === 'blazer' || item.subType === 'coat'
-        ? frac > 0.78 && frac < 0.95
+        ? frac > 0.78 && frac < 0.96
           ? 0.014
           : 0
         : 0;
 
+    const neckTargetRx = Math.min(neckRing.rx, body.shoulderHalfWidthM * 0.44) + 0.022;
+    const neckTargetRz = Math.min(neckRing.rz, body.shoulderHalfWidthM * 0.44) + 0.022;
     const shapedRx = isShoulderCap
-      ? baseRx * (1 - capT) + Math.max(neckRing.rx + 0.022, baseRx * 0.5) * capT
+      ? (baseRx + shoulderPadBoost) * (1 - capEase) + Math.max(neckTargetRx, baseRx * 0.48) * capEase
       : baseRx + shoulderPadBoost;
     const shapedRz = isShoulderCap
-      ? baseRz * (1 - capT) + Math.max(neckRing.rz + 0.022, baseRz * 0.6) * capT
+      ? baseRz * (1 - capEase) + Math.max(neckTargetRz, baseRz * 0.58) * capEase
       : baseRz;
 
     return {
@@ -94,6 +100,7 @@ export function buildOuterwearMesh(
     const frac = i / ringCount;
     const y = hemY + (hpsY - hemY) * frac;
     const { rx, rz } = sampleOuterRadius(y);
+    const drapeAmp = (1 - frac) * 0.008;
 
     rings.push({
       y,
@@ -102,6 +109,11 @@ export function buildOuterwearMesh(
       zOffset: y >= body.crotchY ? body.sampleTorsoAtY(y).zOffset ?? 0 : 0,
       v: frac,
       yMod: i === ringCount ? neckMod : undefined,
+      rMod: (theta) => 1 + drapeAmp * (Math.cos(theta * 4) * 0.6 + Math.sin(theta * 6) * 0.4),
+      shadeMod: (theta) => {
+        const wave = (Math.cos(theta * 4) * 0.6 + Math.sin(theta * 6) * 0.4) * 0.035 * (1 - frac);
+        return 1 + wave - (i === 0 ? 0.05 : 0);
+      },
     });
   }
 
@@ -110,32 +122,44 @@ export function buildOuterwearMesh(
 
   if (openFront) {
     const openGapRad = item.subType === 'cardigan' ? 0.52 : 0.42;
-    const bodyShell = buildDualShellOpenFront(rings, openGapRad, 0.0028, 34);
+    const bodyShell = buildDualShellOpenFront(rings, openGapRad, 0.0028, 36);
     parts.push({ geometry: bodyShell, materialIndex: 0 });
   } else {
     const closedShell = loftRingsToGeometry(rings, {
-      radialSegments: 36,
+      radialSegments: 40,
       uvMode: 'front_back_atlas',
     });
     parts.push({ geometry: closedShell, materialIndex: 0 });
   }
 
-  // Stand / notched collar band at neckline
-  const collarHeight = item.subType === 'coat' ? 0.055 : 0.04;
-  const collarGeo = loftRingsToGeometry(
+  // Sculpted 2-piece stand + outward-wound folded lapel collar at neckline
+  const neckZ = neckRing.zOffset ?? 0;
+  const collarNeckRx = Math.min(neckRing.rx, body.shoulderHalfWidthM * 0.44);
+  const collarNeckRz = Math.min(neckRing.rz, body.shoulderHalfWidthM * 0.44);
+  const collarHeight = item.subType === 'coat' ? 0.048 : 0.034;
+  const collarSpan = {
+    radialSegments: 28,
+    startAngle: openFront ? 0.36 : 0.16,
+    endAngle: Math.PI * 2 - (openFront ? 0.36 : 0.16),
+    closedLoop: false,
+    uvMode: 'front_back_atlas' as const,
+  };
+  const collarStand = loftRingsToGeometry(
     [
-      { y: hpsY - 0.008, rx: neckRing.rx + 0.026, rz: neckRing.rz + 0.024, v: 0.94 },
-      { y: hpsY + collarHeight, rx: neckRing.rx + 0.03, rz: neckRing.rz + 0.028, v: 1.0 },
+      { y: hpsY - 0.008, rx: collarNeckRx + 0.018, rz: collarNeckRz + 0.016, zOffset: neckZ, v: 0.94, shadeMod: () => 0.9 },
+      { y: hpsY + collarHeight, rx: collarNeckRx + 0.022, rz: collarNeckRz + 0.02, zOffset: neckZ, v: 1.0, shadeMod: () => 0.98 },
     ],
-    {
-      radialSegments: 24,
-      startAngle: openFront ? 0.38 : 0.12,
-      endAngle: Math.PI * 2 - (openFront ? 0.38 : 0.12),
-      closedLoop: false,
-      uvMode: 'front_back_atlas',
-    },
+    collarSpan,
   );
-  parts.push({ geometry: collarGeo, materialIndex: 0 });
+  const collarLeaf = loftRingsToGeometry(
+    [
+      { y: hpsY - 0.014, rx: collarNeckRx + 0.042, rz: collarNeckRz + 0.036, zOffset: neckZ + 0.004, v: 0.92, shadeMod: () => 0.94 },
+      { y: hpsY + collarHeight - 0.002, rx: collarNeckRx + 0.024, rz: collarNeckRz + 0.022, zOffset: neckZ, v: 0.99, shadeMod: () => 1.0 },
+    ],
+    collarSpan,
+  );
+  parts.push({ geometry: collarStand, materialIndex: 0 });
+  parts.push({ geometry: collarLeaf, materialIndex: 0 });
 
   const minArmR = layerContext.underLayerArmRadiusM ?? body.leftArm.bicepRadiusM + 0.006;
   const sleeves = buildSleevesGeometry(body, fit, item, minArmR, outerClearanceM);
@@ -146,11 +170,9 @@ export function buildOuterwearMesh(
   // Preserve dual-shell group 0 (outer) vs group 1 (lining) when openFront is true
   let geometry: THREE.BufferGeometry;
   if (openFront) {
-    // bodyShell already has group 0 & group 1; append collar + sleeves into group 0
     const bodyShell = parts[0]!.geometry;
     const extras = parts.slice(1);
     const mergedExtras = mergeGeometriesWithGroups(extras);
-    // Combine while keeping bodyShell's group assignments intact
     geometry = combinePreservingGroups(bodyShell, mergedExtras, 0);
   } else {
     geometry = mergeGeometriesWithGroups(parts);
@@ -173,11 +195,13 @@ function combinePreservingGroups(
   const posA = primary.getAttribute('position');
   const normA = primary.getAttribute('normal');
   const uvA = primary.getAttribute('uv');
+  const colA = primary.getAttribute('color');
   const idxA = primary.getIndex()!;
 
   const posB = secondary.getAttribute('position');
   const normB = secondary.getAttribute('normal');
   const uvB = secondary.getAttribute('uv');
+  const colB = secondary.getAttribute('color');
   const idxB = secondary.getIndex()!;
 
   const totalVerts = posA.count + posB.count;
@@ -186,6 +210,7 @@ function combinePreservingGroups(
   const positions = new Float32Array(totalVerts * 3);
   const normals = new Float32Array(totalVerts * 3);
   const uvs = new Float32Array(totalVerts * 2);
+  const colors = new Float32Array(totalVerts * 3);
   const indices = new Uint32Array(totalIdx);
 
   positions.set(posA.array as Float32Array, 0);
@@ -194,6 +219,16 @@ function combinePreservingGroups(
   normals.set(normB.array as Float32Array, posA.count * 3);
   uvs.set(uvA.array as Float32Array, 0);
   uvs.set(uvB.array as Float32Array, posA.count * 2);
+  if (colA) {
+    colors.set(colA.array as Float32Array, 0);
+  } else {
+    colors.fill(1, 0, posA.count * 3);
+  }
+  if (colB) {
+    colors.set(colB.array as Float32Array, posA.count * 3);
+  } else {
+    colors.fill(1, posA.count * 3, totalVerts * 3);
+  }
 
   for (let i = 0; i < idxA.count; i++) {
     indices[i] = idxA.getX(i);
@@ -207,6 +242,7 @@ function combinePreservingGroups(
   out.setAttribute('position', new (posA.constructor as typeof THREE.BufferAttribute)(positions, 3));
   out.setAttribute('normal', new (normA.constructor as typeof THREE.BufferAttribute)(normals, 3));
   out.setAttribute('uv', new (uvA.constructor as typeof THREE.BufferAttribute)(uvs, 2));
+  out.setAttribute('color', new (posA.constructor as typeof THREE.BufferAttribute)(colors, 3));
   out.setIndex(Array.from(indices));
 
   for (const grp of primary.groups) {
