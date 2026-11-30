@@ -1,12 +1,15 @@
-import { CheckCircle2, Loader2, ShieldAlert, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Loader2, ShieldAlert, Sparkles, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { TestLlmResponse } from '@/messaging/protocol';
 import { getStorageUsage } from '@/storage/db';
 import {
   DEFAULT_LOCAL_BASE_URL,
+  DEFAULT_LOCAL_RENDER_BASE_URL,
   DEFAULT_MODELS,
+  DEFAULT_RENDER_MODELS,
   requiresApiKey,
   type LlmProviderId,
+  type RenderProviderId,
 } from '@/storage/settings';
 import { useStudioStore } from '../store/studioStore';
 
@@ -22,6 +25,12 @@ const LOCAL_VISION_MODELS = [
   'llama3.2-vision',
 ] as const;
 
+const RENDER_MODEL_PRESETS: Record<RenderProviderId, readonly string[]> = {
+  gemini: ['gemini-2.5-flash-image', 'gemini-3-pro-image-preview'],
+  openai: ['gpt-image-1'],
+  local: ['flux-kontext', 'qwen-image-edit'],
+};
+
 export function SettingsModal() {
   const settingsOpen = useStudioStore((s) => s.settingsOpen);
   const setSettingsOpen = useStudioStore((s) => s.setSettingsOpen);
@@ -35,6 +44,22 @@ export function SettingsModal() {
   const [localBaseUrl, setLocalBaseUrl] = useState(
     settings.localBaseUrl || DEFAULT_LOCAL_BASE_URL,
   );
+
+  // Decoupled Photoreal Render provider state
+  const [renderProvider, setRenderProvider] = useState<RenderProviderId>(
+    settings.photorealRender.provider,
+  );
+  const [renderModel, setRenderModel] = useState(
+    settings.photorealRender.models[settings.photorealRender.provider] ??
+      DEFAULT_RENDER_MODELS[settings.photorealRender.provider],
+  );
+  const [renderLocalUrl, setRenderLocalUrl] = useState(
+    settings.photorealRender.localBaseUrl || DEFAULT_LOCAL_RENDER_BASE_URL,
+  );
+  const [renderApiKey, setRenderApiKey] = useState(
+    settings.photorealRender.apiKeys[settings.photorealRender.provider] ?? '',
+  );
+
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
   const [usageText, setUsageText] = useState<string>('');
@@ -45,6 +70,13 @@ export function SettingsModal() {
     setModel(settings.models[settings.provider] ?? DEFAULT_MODELS[settings.provider]);
     setApiKey(settings.apiKeys[settings.provider] ?? '');
     setLocalBaseUrl(settings.localBaseUrl || DEFAULT_LOCAL_BASE_URL);
+
+    const rp = settings.photorealRender.provider;
+    setRenderProvider(rp);
+    setRenderModel(settings.photorealRender.models[rp] ?? DEFAULT_RENDER_MODELS[rp]);
+    setRenderLocalUrl(settings.photorealRender.localBaseUrl || DEFAULT_LOCAL_RENDER_BASE_URL);
+    setRenderApiKey(settings.photorealRender.apiKeys[rp] ?? '');
+
     setTestResult(null);
     getStorageUsage()
       .then((u) => {
@@ -66,12 +98,30 @@ export function SettingsModal() {
     setTestResult(null);
   };
 
+  const switchRenderProvider = (next: RenderProviderId) => {
+    setRenderProvider(next);
+    setRenderModel(settings.photorealRender.models[next] ?? DEFAULT_RENDER_MODELS[next]);
+    setRenderApiKey(settings.photorealRender.apiKeys[next] ?? '');
+  };
+
   const handleSave = async () => {
     await updateSettings({
       provider,
       localBaseUrl: localBaseUrl.trim() || DEFAULT_LOCAL_BASE_URL,
       models: { ...settings.models, [provider]: model.trim() || DEFAULT_MODELS[provider] },
       apiKeys: { ...settings.apiKeys, [provider]: apiKey.trim() },
+      photorealRender: {
+        provider: renderProvider,
+        localBaseUrl: renderLocalUrl.trim() || DEFAULT_LOCAL_RENDER_BASE_URL,
+        models: {
+          ...settings.photorealRender.models,
+          [renderProvider]: renderModel.trim() || DEFAULT_RENDER_MODELS[renderProvider],
+        },
+        apiKeys: {
+          ...settings.photorealRender.apiKeys,
+          [renderProvider]: renderApiKey.trim(),
+        },
+      },
     });
     setSettingsOpen(false);
   };
@@ -118,7 +168,7 @@ export function SettingsModal() {
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm">
       <div className="max-h-[92vh] w-full max-w-sm overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-950 p-4 text-xs shadow-2xl">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-zinc-100">Vision LLM & Local Storage</h2>
+          <h2 className="text-sm font-semibold text-zinc-100">Vision LLM, Render & Storage</h2>
           <button
             type="button"
             onClick={() => setSettingsOpen(false)}
@@ -130,7 +180,9 @@ export function SettingsModal() {
 
         <div className="mt-3 space-y-3">
           <div>
-            <label className="mb-1 block text-[11px] text-zinc-400">Provider (BYOK or Local)</label>
+            <label className="mb-1 block text-[11px] font-medium text-zinc-300">
+              1. Item Capture Vision LLM (BYOK or Local)
+            </label>
             <div className="grid grid-cols-4 gap-1.5">
               {(['gemini', 'openai', 'anthropic', 'local'] as const).map((p) => (
                 <button
@@ -240,15 +292,7 @@ export function SettingsModal() {
               className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
             >
               {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
-              Test Connection
-            </button>
-            <button
-              type="button"
-              data-testid="settings-save-btn"
-              onClick={handleSave}
-              className="ml-auto rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white"
-            >
-              Save
+              Test Capture LLM
             </button>
           </div>
 
@@ -257,6 +301,106 @@ export function SettingsModal() {
               {testResult}
             </p>
           )}
+
+          {/* Decoupled Photoreal Look Render Provider */}
+          <div className="space-y-2.5 border-t border-zinc-800 pt-3">
+            <div className="flex items-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+              <span className="text-[11px] font-medium text-zinc-200">
+                2. Photoreal &ldquo;Render Look&rdquo; Backend
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(['gemini', 'openai', 'local'] as const).map((rp) => (
+                <button
+                  key={rp}
+                  type="button"
+                  data-testid={`settings-render-provider-${rp}`}
+                  onClick={() => switchRenderProvider(rp)}
+                  className={`rounded-md border py-1.5 text-[11px] font-medium capitalize ${
+                    renderProvider === rp
+                      ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                  }`}
+                >
+                  {rp === 'local' ? 'Local GPU' : rp}
+                </button>
+              ))}
+            </div>
+
+            {renderProvider === 'local' && (
+              <div>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  Local Image-Edit URL (OpenAI /v1/images/edits)
+                </label>
+                <input
+                  type="text"
+                  data-testid="settings-render-local-url-input"
+                  value={renderLocalUrl}
+                  onChange={(e) => setRenderLocalUrl(e.target.value)}
+                  placeholder="http://localhost:8000/v1"
+                  className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block text-[11px] text-zinc-400">Render Model</label>
+              <input
+                type="text"
+                data-testid="settings-render-model-input"
+                value={renderModel}
+                onChange={(e) => setRenderModel(e.target.value)}
+                className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+              />
+              <div className="mt-1 flex flex-wrap gap-1">
+                {RENDER_MODEL_PRESETS[renderProvider].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setRenderModel(m)}
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                      renderModel.trim() === m
+                        ? 'bg-sky-500/25 text-sky-200'
+                        : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] text-zinc-400">
+                Render API Key (Optional)
+              </label>
+              <input
+                type="password"
+                data-testid="settings-render-api-key-input"
+                value={renderApiKey}
+                onChange={(e) => setRenderApiKey(e.target.value)}
+                placeholder={
+                  renderProvider === 'local'
+                    ? 'Not required for local GPU server'
+                    : `Leave blank to reuse your ${renderProvider} key above`
+                }
+                className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end pt-1">
+            <button
+              type="button"
+              data-testid="settings-save-btn"
+              onClick={handleSave}
+              className="rounded-md bg-zinc-100 px-4 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white"
+            >
+              Save Settings
+            </button>
+          </div>
 
           <div className="border-t border-zinc-800 pt-2.5">
             <div className="flex items-center justify-between text-[11px] text-zinc-400">

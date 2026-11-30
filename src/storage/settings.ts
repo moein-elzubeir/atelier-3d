@@ -1,4 +1,14 @@
 export type LlmProviderId = 'gemini' | 'openai' | 'anthropic' | 'local';
+export type RenderProviderId = 'gemini' | 'openai' | 'local';
+
+export interface PhotorealRenderSettings {
+  provider: RenderProviderId;
+  models: Record<RenderProviderId, string>;
+  /** Base URL for a local OpenAI-compatible image-edit server (e.g. FLUX.1-Kontext / Qwen-Image-Edit / LocalAI). */
+  localBaseUrl: string;
+  /** Optional override key for the render provider; when blank, Gemini/OpenAI automatically reuse `apiKeys[provider]`. */
+  apiKeys: Partial<Record<RenderProviderId, string>>;
+}
 
 export interface ExtensionSettings {
   provider: LlmProviderId;
@@ -6,11 +16,14 @@ export interface ExtensionSettings {
   apiKeys: Partial<Record<LlmProviderId, string>>;
   /** Base URL for an OpenAI-compatible local Vision LLM (e.g. Ollama or LM Studio). */
   localBaseUrl: string;
+  /** Decoupled Photoreal Look Render settings (supports Gemini Image, OpenAI gpt-image-1, or Local image-edit). */
+  photorealRender: PhotorealRenderSettings;
   activeProfileId: string;
   showFitHeatmap: boolean;
 }
 
 export const DEFAULT_LOCAL_BASE_URL = 'http://localhost:11434/v1';
+export const DEFAULT_LOCAL_RENDER_BASE_URL = 'http://localhost:8000/v1';
 
 export const DEFAULT_MODELS: Record<LlmProviderId, string> = {
   gemini: 'gemini-2.5-flash',
@@ -19,11 +32,29 @@ export const DEFAULT_MODELS: Record<LlmProviderId, string> = {
   local: 'qwen2.5vl:7b',
 };
 
+export const DEFAULT_RENDER_MODELS: Record<RenderProviderId, string> = {
+  gemini: 'gemini-2.5-flash-image',
+  openai: 'gpt-image-1',
+  local: 'flux-kontext',
+};
+
+export const DEFAULT_PHOTOREAL_RENDER_SETTINGS: PhotorealRenderSettings = {
+  provider: 'gemini',
+  models: { ...DEFAULT_RENDER_MODELS },
+  localBaseUrl: DEFAULT_LOCAL_RENDER_BASE_URL,
+  apiKeys: {},
+};
+
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   provider: 'gemini',
   models: { ...DEFAULT_MODELS },
   apiKeys: {},
   localBaseUrl: DEFAULT_LOCAL_BASE_URL,
+  photorealRender: {
+    ...DEFAULT_PHOTOREAL_RENDER_SETTINGS,
+    models: { ...DEFAULT_RENDER_MODELS },
+    apiKeys: {},
+  },
   activeProfileId: 'profile-neutral',
   showFitHeatmap: false,
 };
@@ -32,6 +63,27 @@ const SETTINGS_KEY = 'atelier_settings_v1';
 
 function hasChromeLocalStorage(): boolean {
   return typeof chrome !== 'undefined' && Boolean(chrome.storage?.local);
+}
+
+function mergePhotorealSettings(
+  base: PhotorealRenderSettings,
+  patch?: Partial<PhotorealRenderSettings>,
+): PhotorealRenderSettings {
+  return {
+    provider: patch?.provider ?? base.provider ?? DEFAULT_PHOTOREAL_RENDER_SETTINGS.provider,
+    localBaseUrl:
+      (patch?.localBaseUrl ?? base.localBaseUrl ?? DEFAULT_LOCAL_RENDER_BASE_URL).trim() ||
+      DEFAULT_LOCAL_RENDER_BASE_URL,
+    models: {
+      ...DEFAULT_RENDER_MODELS,
+      ...(base.models ?? {}),
+      ...(patch?.models ?? {}),
+    },
+    apiKeys: {
+      ...(base.apiKeys ?? {}),
+      ...(patch?.apiKeys ?? {}),
+    },
+  };
 }
 
 export async function loadSettings(): Promise<ExtensionSettings> {
@@ -61,6 +113,10 @@ export async function loadSettings(): Promise<ExtensionSettings> {
     apiKeys: {
       ...(raw?.apiKeys ?? {}),
     },
+    photorealRender: mergePhotorealSettings(
+      DEFAULT_PHOTOREAL_RENDER_SETTINGS,
+      raw?.photorealRender,
+    ),
   };
 }
 
@@ -80,6 +136,7 @@ export async function saveSettings(patch: Partial<ExtensionSettings>): Promise<E
       ...current.apiKeys,
       ...(patch.apiKeys ?? {}),
     },
+    photorealRender: mergePhotorealSettings(current.photorealRender, patch.photorealRender),
   };
 
   if (hasChromeLocalStorage()) {
@@ -100,4 +157,30 @@ export function getActiveApiKey(settings: ExtensionSettings): string {
 
 export function getActiveModel(settings: ExtensionSettings): string {
   return (settings.models[settings.provider] ?? DEFAULT_MODELS[settings.provider]).trim();
+}
+
+export function getActiveRenderProvider(settings: ExtensionSettings): RenderProviderId {
+  return settings.photorealRender?.provider ?? DEFAULT_PHOTOREAL_RENDER_SETTINGS.provider;
+}
+
+export function getActiveRenderModel(settings: ExtensionSettings): string {
+  const provider = getActiveRenderProvider(settings);
+  return (
+    settings.photorealRender?.models?.[provider] ?? DEFAULT_RENDER_MODELS[provider]
+  ).trim();
+}
+
+export function getActiveRenderApiKey(settings: ExtensionSettings): string {
+  const provider = getActiveRenderProvider(settings);
+  const dedicated = (settings.photorealRender?.apiKeys?.[provider] ?? '').trim();
+  if (dedicated) return dedicated;
+  // Auto-reuse existing BYOK Gemini/OpenAI key when no separate render key is configured
+  if (provider === 'gemini' || provider === 'openai') {
+    return (settings.apiKeys[provider] ?? '').trim();
+  }
+  return '';
+}
+
+export function requiresRenderApiKey(provider: RenderProviderId): boolean {
+  return provider !== 'local';
 }

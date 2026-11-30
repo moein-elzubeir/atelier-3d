@@ -147,6 +147,8 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
 
     let captureImagePartCount = 0;
     let sizeGuideRequestSawModalText = false;
+    let photorealRequestCount = 0;
+    let photorealImagePartCount = 0;
 
     const emptyRow = (sizeLabel: string, overrides: Record<string, number | null>) => ({
       sizeLabel,
@@ -172,16 +174,40 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
       ...overrides,
     });
 
-    // 2. Intercept Gemini API calls at BrowserContext level (handles both Step 1 Capture & Step 2 Size Guide Snap)
+    // 2. Intercept Gemini API calls at BrowserContext level (Capture, Size Guide Snap, and Photoreal Render Look)
     await context.route('https://generativelanguage.googleapis.com/**', async (route) => {
       const reqBody = JSON.parse(route.request().postData() ?? '{}') as {
         contents?: Array<{ parts?: Array<{ text?: string; inlineData?: { mimeType?: string; data?: string } }> }>;
-        generationConfig?: { responseSchema?: { properties?: Record<string, unknown> } };
+        generationConfig?: {
+          responseSchema?: { properties?: Record<string, unknown> };
+          responseModalities?: string[];
+        };
       };
       const parts = reqBody.contents?.[0]?.parts ?? [];
       const promptText = parts.find((p) => typeof p.text === 'string')?.text ?? '';
       const imageParts = parts.filter((p) => Boolean(p.inlineData?.data));
+      const isPhotorealRender = Boolean(reqBody.generationConfig?.responseModalities?.includes('IMAGE'));
       const isGarmentCapture = Boolean(reqBody.generationConfig?.responseSchema?.properties?.['brand']);
+
+      if (isPhotorealRender) {
+        photorealRequestCount += 1;
+        photorealImagePartCount = imageParts.length;
+        const mockPng = createSyntheticProductPng(96, 128).toString('base64');
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ inlineData: { mimeType: 'image/png', data: mockPng } }],
+                },
+              },
+            ],
+          }),
+        });
+        return;
+      }
 
       if (isGarmentCapture) {
         captureImagePartCount = imageParts.length;
@@ -339,6 +365,24 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
     await expect(chestSlider).toBeVisible();
     await chestSlider.fill('102');
     await expect(panel.getByText('102.0 cm')).toBeVisible();
+
+    // 9.5. Trigger Fit-Locked Photoreal "Render Look", verify split-wipe + Fit Contour + cache hit
+    await panel.getByTestId('render-look-btn').click();
+    await expect(panel.getByTestId('photoreal-overlay')).toBeVisible({ timeout: 15_000 });
+    await expect(panel.getByTestId('photoreal-render-image')).toBeVisible();
+    expect(photorealRequestCount).toBe(1);
+    // Image 1 = 3D blueprint + Image 2 = captured Oversized Poplin Shirt photo
+    expect(photorealImagePartCount).toBeGreaterThanOrEqual(2);
+    await panel.getByTestId('photoreal-wipe-slider').fill('50');
+    await panel.getByTestId('photoreal-contour-btn').click();
+    await expect(panel.getByTestId('fit-contour-ghost')).toBeVisible();
+    await panel.getByTestId('photoreal-close-btn').click();
+    await expect(panel.getByTestId('photoreal-overlay')).toHaveCount(0);
+    // Clicking Render Look again on the same outfit+angle must serve instantaneously from IndexedDB cache
+    await panel.getByTestId('render-look-btn').click();
+    await expect(panel.getByTestId('photoreal-cache-badge')).toBeVisible({ timeout: 5_000 });
+    expect(photorealRequestCount).toBe(1);
+    await panel.getByTestId('photoreal-close-btn').click();
 
     // 10. Save Lookbook, reload, and verify persistence
     await panel.getByTestId('tab-lookbook').click();
