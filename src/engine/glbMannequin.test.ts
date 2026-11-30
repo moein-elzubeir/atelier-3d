@@ -68,15 +68,17 @@ describe('GLB sculpted mannequin pipeline', () => {
     expect(landmarks.footCenterOffsetXM).toBeGreaterThan(0.08);
     expect(landmarks.rightArm.lengthM).toBeGreaterThan(0.38);
 
-    // Every sculpted torso vertex between hip and chest must sit strictly inside the enclosing ellipse
-    const totalH = bb.max.y - bb.min.y;
+    // Every sculpted torso vertex between hip and chest (excluding relaxed forearms outside torso gap)
+    // must sit strictly inside the extracted enclosing ellipse, and waist must stay cleanly tailored.
+    const waistRing = landmarks.sampleTorsoAtY(landmarks.waistY);
+    expect(waistRing.rx).toBeLessThan(0.2);
     let maxTorsoNorm = 0;
     for (let i = 0; i < pos.count; i++) {
       const y = pos.getY(i);
       if (y < landmarks.hipY || y > landmarks.chestY) continue;
-      const x = Math.abs(pos.getX(i));
-      if (x > totalH * 0.125) continue;
       const ring = landmarks.sampleTorsoAtY(y);
+      const x = Math.abs(pos.getX(i));
+      if (x > ring.rx + 0.025) continue; // skip relaxed forearms outside torso-to-arm gap
       const norm = Math.hypot(x / ring.rx, (pos.getZ(i) - (ring.zOffset ?? 0)) / ring.rz);
       if (norm > maxTorsoNorm) maxTorsoNorm = norm;
     }

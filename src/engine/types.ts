@@ -43,6 +43,10 @@ export interface BodyLandmarks {
   torsoRings: CrossSection[];
   legCenterOffsetXM: number;
   footCenterOffsetXM?: number;
+  thighCenterZM?: number;
+  kneeCenterZM?: number;
+  calfCenterZM?: number;
+  ankleCenterZM?: number;
   thighRadiusM: number;
   kneeRadiusM: number;
   calfRadiusM: number;
