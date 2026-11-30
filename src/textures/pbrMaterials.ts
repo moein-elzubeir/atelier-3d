@@ -6,21 +6,24 @@ export interface FabricPbrSpec {
   metalness: number;
   bumpScale: number;
   repeat: number;
+  sheen: number;
+  sheenRoughness: number;
+  clearcoat?: number;
   pattern: 'plain_weave' | 'twill' | 'rib' | 'smooth' | 'pebble' | 'slub';
 }
 
 export const FABRIC_PBR_SPECS: Record<FabricMaterial, FabricPbrSpec> = {
-  cotton: { roughness: 0.86, metalness: 0.0, bumpScale: 0.004, repeat: 8, pattern: 'plain_weave' },
-  denim: { roughness: 0.82, metalness: 0.02, bumpScale: 0.008, repeat: 10, pattern: 'twill' },
-  stretch_denim: { roughness: 0.8, metalness: 0.02, bumpScale: 0.007, repeat: 10, pattern: 'twill' },
-  knit: { roughness: 0.9, metalness: 0.0, bumpScale: 0.011, repeat: 7, pattern: 'rib' },
-  ribbed_knit: { roughness: 0.88, metalness: 0.0, bumpScale: 0.014, repeat: 9, pattern: 'rib' },
-  jersey_stretch: { roughness: 0.82, metalness: 0.0, bumpScale: 0.004, repeat: 10, pattern: 'plain_weave' },
-  silk_satin: { roughness: 0.28, metalness: 0.08, bumpScale: 0.0015, repeat: 6, pattern: 'smooth' },
-  leather: { roughness: 0.38, metalness: 0.06, bumpScale: 0.009, repeat: 6, pattern: 'pebble' },
-  wool_suiting: { roughness: 0.84, metalness: 0.0, bumpScale: 0.006, repeat: 9, pattern: 'twill' },
-  linen: { roughness: 0.9, metalness: 0.0, bumpScale: 0.009, repeat: 7, pattern: 'slub' },
-  tech_nylon: { roughness: 0.46, metalness: 0.05, bumpScale: 0.003, repeat: 12, pattern: 'plain_weave' },
+  cotton: { roughness: 0.88, metalness: 0.0, bumpScale: 0.0045, repeat: 10, sheen: 0.45, sheenRoughness: 0.78, pattern: 'plain_weave' },
+  denim: { roughness: 0.84, metalness: 0.02, bumpScale: 0.0085, repeat: 12, sheen: 0.3, sheenRoughness: 0.82, pattern: 'twill' },
+  stretch_denim: { roughness: 0.82, metalness: 0.02, bumpScale: 0.0075, repeat: 12, sheen: 0.32, sheenRoughness: 0.8, pattern: 'twill' },
+  knit: { roughness: 0.92, metalness: 0.0, bumpScale: 0.012, repeat: 8, sheen: 0.65, sheenRoughness: 0.85, pattern: 'rib' },
+  ribbed_knit: { roughness: 0.9, metalness: 0.0, bumpScale: 0.015, repeat: 10, sheen: 0.62, sheenRoughness: 0.82, pattern: 'rib' },
+  jersey_stretch: { roughness: 0.84, metalness: 0.0, bumpScale: 0.004, repeat: 12, sheen: 0.42, sheenRoughness: 0.75, pattern: 'plain_weave' },
+  silk_satin: { roughness: 0.32, metalness: 0.06, bumpScale: 0.0015, repeat: 6, sheen: 0.75, sheenRoughness: 0.32, pattern: 'smooth' },
+  leather: { roughness: 0.38, metalness: 0.05, bumpScale: 0.008, repeat: 8, sheen: 0.15, sheenRoughness: 0.45, clearcoat: 0.22, pattern: 'pebble' },
+  wool_suiting: { roughness: 0.88, metalness: 0.0, bumpScale: 0.0065, repeat: 11, sheen: 0.55, sheenRoughness: 0.8, pattern: 'twill' },
+  linen: { roughness: 0.92, metalness: 0.0, bumpScale: 0.0095, repeat: 9, sheen: 0.4, sheenRoughness: 0.85, pattern: 'slub' },
+  tech_nylon: { roughness: 0.48, metalness: 0.04, bumpScale: 0.003, repeat: 14, sheen: 0.25, sheenRoughness: 0.5, pattern: 'plain_weave' },
 };
 
 function deterministicHash(x: number, y: number): number {
@@ -124,13 +127,22 @@ export function createFabricMaterial(params: {
 }): THREE.MeshStandardMaterial {
   const spec = FABRIC_PBR_SPECS[params.fabric];
   const bumpMap = getFabricBumpTexture(params.fabric);
-  return new THREE.MeshStandardMaterial({
-    color: params.map ? new THREE.Color('#ffffff') : new THREE.Color(params.primaryHex),
+  const baseColor = params.map ? new THREE.Color('#ffffff') : new THREE.Color(params.primaryHex);
+  const sheenColor = baseColor.clone().lerp(new THREE.Color('#ffffff'), 0.45);
+  return new THREE.MeshPhysicalMaterial({
+    color: baseColor,
     map: params.map ?? null,
     bumpMap,
     bumpScale: spec.bumpScale,
     roughness: spec.roughness,
     metalness: spec.metalness,
+    sheen: spec.sheen,
+    sheenRoughness: spec.sheenRoughness,
+    sheenColor,
+    clearcoat: spec.clearcoat ?? 0,
+    clearcoatRoughness: 0.36,
+    envMapIntensity: params.fabric === 'silk_satin' || params.fabric === 'leather' ? 0.72 : 0.34,
+    vertexColors: true,
     side: THREE.FrontSide,
   });
 }
@@ -142,8 +154,10 @@ export function createLiningMaterial(liningHex?: string, fallbackPrimaryHex?: st
   }
   return new THREE.MeshStandardMaterial({
     color: base,
-    roughness: 0.42,
+    roughness: 0.46,
     metalness: 0.04,
+    envMapIntensity: 0.4,
+    vertexColors: true,
     side: THREE.FrontSide,
   });
 }
