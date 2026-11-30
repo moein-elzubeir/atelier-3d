@@ -17,6 +17,17 @@ export interface StoredBlobRecord {
   createdAt: number;
 }
 
+export interface StudioRenderRecord {
+  hash: string;
+  blobKey: string;
+  blueprintBlobKey: string;
+  createdAt: number;
+  viewAngle: 'front' | 'three_quarter' | 'side' | 'back';
+  provider: string;
+  model: string;
+  outfitSummary: string;
+}
+
 interface AtelierDBSchema extends DBSchema {
   profiles: {
     key: string;
@@ -42,10 +53,17 @@ interface AtelierDBSchema extends DBSchema {
     key: string;
     value: StoredBlobRecord;
   };
+  studioRenders: {
+    key: string;
+    value: StudioRenderRecord;
+    indexes: {
+      'by-created': number;
+    };
+  };
 }
 
 export const DB_NAME = 'atelier-3d-db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<AtelierDBSchema>> | null = null;
 
@@ -68,6 +86,10 @@ export function getAtelierDb(): Promise<IDBPDatabase<AtelierDBSchema>> {
         }
         if (!db.objectStoreNames.contains('blobs')) {
           db.createObjectStore('blobs', { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains('studioRenders')) {
+          const store = db.createObjectStore('studioRenders', { keyPath: 'hash' });
+          store.createIndex('by-created', 'createdAt');
         }
       },
     });
@@ -237,16 +259,69 @@ export async function deleteGarmentTransactional(garmentId: string): Promise<{
   return { deletedBlobCount, updatedOutfitCount };
 }
 
+const MAX_CACHED_STUDIO_RENDERS = 30;
+
+export async function getStudioRender(hash: string): Promise<StudioRenderRecord | undefined> {
+  const db = await getAtelierDb();
+  return db.get('studioRenders', hash);
+}
+
 /**
- * Deletes blobs in the `blobs` store that are not referenced by any saved garment.
+ * Persists a photoreal look render record + enforces LRU eviction of oldest cached renders
+ * (and their orphaned blobs) beyond `maxEntries`.
+ */
+export async function saveStudioRender(
+  record: StudioRenderRecord,
+  maxEntries = MAX_CACHED_STUDIO_RENDERS,
+): Promise<void> {
+  const db = await getAtelierDb();
+  const tx = db.transaction(['studioRenders', 'blobs'], 'readwrite');
+  const renderStore = tx.objectStore('studioRenders');
+  const blobStore = tx.objectStore('blobs');
+
+  await renderStore.put(record);
+  const all = await renderStore.index('by-created').getAll();
+  if (all.length > maxEntries) {
+    const excess = all.slice(0, all.length - maxEntries);
+    for (const old of excess) {
+      if (old.hash === record.hash) continue;
+      await renderStore.delete(old.hash);
+      if (old.blobKey !== record.blobKey) {
+        await blobStore.delete(old.blobKey);
+      }
+      if (old.blueprintBlobKey && old.blueprintBlobKey !== record.blueprintBlobKey) {
+        await blobStore.delete(old.blueprintBlobKey);
+      }
+    }
+  }
+  await tx.done;
+}
+
+export async function clearStudioRenders(): Promise<void> {
+  const db = await getAtelierDb();
+  const tx = db.transaction(['studioRenders', 'blobs'], 'readwrite');
+  const renderStore = tx.objectStore('studioRenders');
+  const blobStore = tx.objectStore('blobs');
+  const all = await renderStore.getAll();
+  for (const r of all) {
+    await blobStore.delete(r.blobKey);
+    if (r.blueprintBlobKey) await blobStore.delete(r.blueprintBlobKey);
+  }
+  await renderStore.clear();
+  await tx.done;
+}
+
+/**
+ * Deletes blobs in the `blobs` store that are not referenced by any saved garment, profile, or cached studio render.
  * Protects recently written in-flight capture blobs younger than `gracePeriodMs`.
  */
 export async function sweepOrphanBlobs(gracePeriodMs = 60_000): Promise<number> {
   const db = await getAtelierDb();
-  const tx = db.transaction(['garments', 'profiles', 'blobs'], 'readwrite');
-  const [garments, profiles] = await Promise.all([
+  const tx = db.transaction(['garments', 'profiles', 'studioRenders', 'blobs'], 'readwrite');
+  const [garments, profiles, renders] = await Promise.all([
     tx.objectStore('garments').getAll(),
     tx.objectStore('profiles').getAll(),
+    tx.objectStore('studioRenders').getAll(),
   ]);
   const referenced = new Set<string>();
   for (const g of garments) {
@@ -258,6 +333,10 @@ export async function sweepOrphanBlobs(gracePeriodMs = 60_000): Promise<number> 
     if (p.customMannequinBlobKey) {
       referenced.add(p.customMannequinBlobKey);
     }
+  }
+  for (const r of renders) {
+    if (r.blobKey) referenced.add(r.blobKey);
+    if (r.blueprintBlobKey) referenced.add(r.blueprintBlobKey);
   }
 
   const allBlobs = await tx.objectStore('blobs').getAll();
@@ -311,10 +390,11 @@ export async function getStorageUsage(): Promise<{
 
 export async function clearAllUserData(): Promise<void> {
   const db = await getAtelierDb();
-  const tx = db.transaction(['garments', 'outfits', 'blobs'], 'readwrite');
+  const tx = db.transaction(['garments', 'outfits', 'studioRenders', 'blobs'], 'readwrite');
   await Promise.all([
     tx.objectStore('garments').clear(),
     tx.objectStore('outfits').clear(),
+    tx.objectStore('studioRenders').clear(),
     tx.objectStore('blobs').clear(),
   ]);
   await tx.done;
