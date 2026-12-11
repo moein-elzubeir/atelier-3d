@@ -121,11 +121,14 @@ const FIT_STATUS_DRAPE_CUE: Record<ZoneFitStatus, string> = {
     'OVERSIZED — abundant sculptural volume, deep vertical drape folds, dropped shoulder ease, and dramatic blousing',
 };
 
-function describeSlotFit(ref: GarmentPromptRef): string {
+function describeSlotFit(ref: GarmentPromptRef, imageIndexBase: 0 | 1): string {
   const { item, fit, layerContext, slotState } = ref.resolved;
-  const refPrefix = ref.imageIndex
-    ? `Reference Image ${ref.imageIndex}${ref.usedBackPhoto ? ' (back view)' : ''} applies ONLY to [${ref.slot.toUpperCase()}]`
-    : `[${ref.slot.toUpperCase()}] (no reference photo — synthesize from spec)`;
+  const displayIdx =
+    ref.imageIndex !== undefined ? ref.imageIndex - (imageIndexBase === 0 ? 1 : 0) : undefined;
+  const refPrefix =
+    displayIdx !== undefined
+      ? `Reference ${imageIndexBase === 0 ? 'image' : 'Image'} ${displayIdx}${ref.usedBackPhoto ? ' (back view)' : ''} applies ONLY to [${ref.slot.toUpperCase()}]`
+      : `[${ref.slot.toUpperCase()}] (no reference photo — synthesize from spec)`;
 
   const styleFlags: string[] = [];
   if (ref.slot === 'top') {
@@ -161,8 +164,8 @@ export function buildOutfitSummary(resolvedScene: ResolvedOutfitScene): string {
 
 /**
  * Builds the 4-layer CLO-3D Fit-Locked prompt conditioning the image-edit model
- * on the 3D viewport blueprint (Image 1), real garment photos (Images 2..K),
- * and quantitative fit/ease truth from fitEngine.ts.
+ * on the 3D viewport blueprint (image 0 for FLUX.2 / Image 1 for Gemini & OpenAI),
+ * real garment photos, and quantitative fit/ease truth from fitEngine.ts.
  */
 export function buildPhotorealPrompt(params: {
   profile: BodyProfile;
@@ -170,8 +173,13 @@ export function buildPhotorealPrompt(params: {
   viewAngle: CameraViewAngle;
   garmentRefs: GarmentPromptRef[];
   hasUpperBodyGarment: boolean;
+  /** 0 for Cloudflare FLUX.2 (`image 0`..`image 3`), 1 for Gemini/OpenAI (`Image 1`..`Image N`). */
+  imageIndexBase?: 0 | 1;
 }): string {
   const { profile, resolvedScene, viewAngle, garmentRefs, hasUpperBodyGarment } = params;
+  const indexBase: 0 | 1 = params.imageIndexBase ?? 1;
+  const bpLabel = indexBase === 0 ? 'image 0' : 'Image 1';
+
   const surfaceDesc =
     (profile.mannequinSurface ?? 'glossy') === 'glossy'
       ? 'smooth glossy white fiberglass boutique display mannequin'
@@ -186,7 +194,7 @@ export function buildPhotorealPrompt(params: {
 
   const slotDescriptions =
     garmentRefs.length > 0
-      ? garmentRefs.map(describeSlotFit).join('\n')
+      ? garmentRefs.map((ref) => describeSlotFit(ref, indexBase)).join('\n')
       : '- No garments equipped (render the clean white mannequin wearing a neutral white fitted studio base layer).';
 
   const layeringNote =
@@ -195,17 +203,17 @@ export function buildPhotorealPrompt(params: {
       : '';
 
   const modestyNote = !hasUpperBodyGarment
-    ? '\nUpper-body studio note: Keep the neutral matte-white fitted mannequin base tank shown in Image 1 on the upper torso so the mannequin stays clean and clothed in a boutique studio display.'
+    ? `\nUpper-body studio note: Keep the neutral matte-white fitted mannequin base tank shown in ${bpLabel} on the upper torso so the mannequin stays clean and clothed in a boutique studio display.`
     : '';
 
   return [
-    'TASK: Upgrade the procedural 3D proxy clothing in Image 1 into a photorealistic CLO 3D / Marvelous Designer fashion-CAD studio render.',
+    `TASK: Upgrade the procedural 3D proxy clothing in ${bpLabel} into a photorealistic CLO 3D / Marvelous Designer fashion-CAD studio render.`,
     '',
-    'NON-NEGOTIABLE GEOMETRY & FIT LOCK (Image 1 is the ground-truth spatial blueprint):',
-    `1. Preserve the EXACT featureless ${surfaceDesc} from Image 1, its exact camera angle (${viewDesc[viewAngle]}), exact pose, arm/leg positions, and exact body proportions (${profile.heightCm} cm tall, chest ${profile.chestCm} cm, waist ${profile.waistCm} cm, hip ${profile.hipCm} cm, inseam ${profile.inseamCm} cm).`,
+    `NON-NEGOTIABLE GEOMETRY & FIT LOCK (${bpLabel} is the ground-truth spatial blueprint):`,
+    `1. Preserve the EXACT featureless ${surfaceDesc} from ${bpLabel}, its exact camera angle (${viewDesc[viewAngle]}), exact pose, arm/leg positions, and exact body proportions (${profile.heightCm} cm tall, chest ${profile.chestCm} cm, waist ${profile.waistCm} cm, hip ${profile.hipCm} cm, inseam ${profile.inseamCm} cm).`,
     '2. NEVER turn the mannequin into a real human. NO skin texture, NO eyes/lips/hair, NO human face, NO background props or text.',
-    '3. DO NOT slim, widen, lengthen, or alter the mannequin body or silhouette bounds. Every garment hem height, waist rise, sleeve length, cuff end, trouser break, and open-front split MUST match Image 1 faithfully.',
-    '4. Replace Image 1’s smooth low-poly garment shapes with physically realistic, tailored 3D cloth: crisp pleats, structured waistbands, belt loops, folded collars/lapels, button plackets, pockets, contrast stitching, natural gravity drape folds, realistic fabric micro-weave, and clean enclosed footwear.',
+    `3. DO NOT slim, widen, lengthen, or alter the mannequin body or silhouette bounds. Every garment hem height, waist rise, sleeve length, cuff end, trouser break, and open-front split MUST match ${bpLabel} faithfully.`,
+    `4. Replace ${bpLabel}’s smooth low-poly garment shapes with physically realistic, tailored 3D cloth: crisp pleats, structured waistbands, belt loops, folded collars/lapels, button plackets, pockets, contrast stitching, natural gravity drape folds, realistic fabric micro-weave, and clean enclosed footwear.`,
     '5. Use soft, even CLO-3D neutral light-gray studio lighting with subtle ground contact shadow under the feet.',
     '',
     'EQUIPPED GARMENTS & QUANTITATIVE FIT TRUTH:',
