@@ -21,6 +21,8 @@ export interface StudioRenderRecord {
   hash: string;
   blobKey: string;
   blueprintBlobKey: string;
+  meshBlobKey?: string;
+  meshProvider?: string;
   createdAt: number;
   viewAngle: 'front' | 'three_quarter' | 'side' | 'back';
   provider: string;
@@ -292,6 +294,32 @@ export async function saveStudioRender(
       if (old.blueprintBlobKey && old.blueprintBlobKey !== record.blueprintBlobKey) {
         await blobStore.delete(old.blueprintBlobKey);
       }
+      if (old.meshBlobKey && old.meshBlobKey !== record.meshBlobKey) {
+        await blobStore.delete(old.meshBlobKey);
+      }
+    }
+  }
+  await tx.done;
+}
+
+export async function attachMeshBlobToStudioRender(
+  hash: string,
+  meshBlobKey: string,
+  meshProvider: string,
+): Promise<void> {
+  const db = await getAtelierDb();
+  const tx = db.transaction(['studioRenders', 'blobs'], 'readwrite');
+  const renderStore = tx.objectStore('studioRenders');
+  const existing = await renderStore.get(hash);
+  if (existing) {
+    const oldMeshKey = existing.meshBlobKey;
+    await renderStore.put({
+      ...existing,
+      meshBlobKey,
+      meshProvider,
+    });
+    if (oldMeshKey && oldMeshKey !== meshBlobKey) {
+      await tx.objectStore('blobs').delete(oldMeshKey);
     }
   }
   await tx.done;
@@ -306,6 +334,7 @@ export async function clearStudioRenders(): Promise<void> {
   for (const r of all) {
     await blobStore.delete(r.blobKey);
     if (r.blueprintBlobKey) await blobStore.delete(r.blueprintBlobKey);
+    if (r.meshBlobKey) await blobStore.delete(r.meshBlobKey);
   }
   await renderStore.clear();
   await tx.done;
@@ -337,6 +366,7 @@ export async function sweepOrphanBlobs(gracePeriodMs = 60_000): Promise<number> 
   for (const r of renders) {
     if (r.blobKey) referenced.add(r.blobKey);
     if (r.blueprintBlobKey) referenced.add(r.blueprintBlobKey);
+    if (r.meshBlobKey) referenced.add(r.meshBlobKey);
   }
 
   const allBlobs = await tx.objectStore('blobs').getAll();

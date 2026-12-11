@@ -1,14 +1,17 @@
-import { CheckCircle2, Loader2, ShieldAlert, Sparkles, Trash2, X } from 'lucide-react';
+import { Box, CheckCircle2, Loader2, ShieldAlert, Sparkles, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { TestLlmResponse } from '@/messaging/protocol';
 import { getStorageUsage } from '@/storage/db';
 import {
   DEFAULT_LOCAL_BASE_URL,
+  DEFAULT_LOCAL_MESH3D_URL,
   DEFAULT_LOCAL_RENDER_BASE_URL,
+  DEFAULT_MESH3D_MODELS,
   DEFAULT_MODELS,
   DEFAULT_RENDER_MODELS,
   requiresApiKey,
   type LlmProviderId,
+  type Mesh3dProviderId,
   type RenderProviderId,
 } from '@/storage/settings';
 import { useStudioStore } from '../store/studioStore';
@@ -34,6 +37,12 @@ const RENDER_MODEL_PRESETS: Record<RenderProviderId, readonly string[]> = {
   gemini: ['gemini-2.5-flash-image', 'gemini-3-pro-image-preview'],
   openai: ['gpt-image-1'],
   local: ['flux-kontext', 'qwen-image-edit'],
+};
+
+const MESH3D_MODEL_PRESETS: Record<Mesh3dProviderId, readonly string[]> = {
+  tripo: ['v3.1-20260211', 'v3.0-20250812', 'v2.5-20250123'],
+  fal: ['fal-ai/trellis', 'fal-ai/hunyuan3d/v2'],
+  local: ['hunyuan3d', 'trellis', 'triposr'],
 };
 
 export function SettingsModal() {
@@ -68,6 +77,21 @@ export function SettingsModal() {
     settings.photorealRender.apiKeys[settings.photorealRender.provider] ?? '',
   );
 
+  // AI Image-to-3D Mesh (.glb) provider state
+  const [mesh3dProvider, setMesh3dProvider] = useState<Mesh3dProviderId>(
+    settings.mesh3d.provider,
+  );
+  const [mesh3dModel, setMesh3dModel] = useState(
+    settings.mesh3d.models[settings.mesh3d.provider] ??
+      DEFAULT_MESH3D_MODELS[settings.mesh3d.provider],
+  );
+  const [mesh3dLocalUrl, setMesh3dLocalUrl] = useState(
+    settings.mesh3d.localUrl || DEFAULT_LOCAL_MESH3D_URL,
+  );
+  const [mesh3dApiKey, setMesh3dApiKey] = useState(
+    settings.mesh3d.apiKeys[settings.mesh3d.provider] ?? '',
+  );
+
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
   const [usageText, setUsageText] = useState<string>('');
@@ -85,6 +109,12 @@ export function SettingsModal() {
     setCfAccountId(settings.photorealRender.cloudflareAccountId ?? '');
     setRenderLocalUrl(settings.photorealRender.localBaseUrl || DEFAULT_LOCAL_RENDER_BASE_URL);
     setRenderApiKey(settings.photorealRender.apiKeys[rp] ?? '');
+
+    const mp = settings.mesh3d.provider;
+    setMesh3dProvider(mp);
+    setMesh3dModel(settings.mesh3d.models[mp] ?? DEFAULT_MESH3D_MODELS[mp]);
+    setMesh3dLocalUrl(settings.mesh3d.localUrl || DEFAULT_LOCAL_MESH3D_URL);
+    setMesh3dApiKey(settings.mesh3d.apiKeys[mp] ?? '');
 
     setTestResult(null);
     getStorageUsage()
@@ -113,6 +143,12 @@ export function SettingsModal() {
     setRenderApiKey(settings.photorealRender.apiKeys[next] ?? '');
   };
 
+  const switchMesh3dProvider = (next: Mesh3dProviderId) => {
+    setMesh3dProvider(next);
+    setMesh3dModel(settings.mesh3d.models[next] ?? DEFAULT_MESH3D_MODELS[next]);
+    setMesh3dApiKey(settings.mesh3d.apiKeys[next] ?? '');
+  };
+
   const handleSave = async () => {
     await updateSettings({
       provider,
@@ -130,6 +166,18 @@ export function SettingsModal() {
         apiKeys: {
           ...settings.photorealRender.apiKeys,
           [renderProvider]: renderApiKey.trim(),
+        },
+      },
+      mesh3d: {
+        provider: mesh3dProvider,
+        localUrl: mesh3dLocalUrl.trim() || DEFAULT_LOCAL_MESH3D_URL,
+        models: {
+          ...settings.mesh3d.models,
+          [mesh3dProvider]: mesh3dModel.trim() || DEFAULT_MESH3D_MODELS[mesh3dProvider],
+        },
+        apiKeys: {
+          ...settings.mesh3d.apiKeys,
+          [mesh3dProvider]: mesh3dApiKey.trim(),
         },
       },
     });
@@ -423,6 +471,104 @@ export function SettingsModal() {
                   Free tier: 10,000 Neurons/day (no credit card). In dash.cloudflare.com → Profile → API Tokens → Create Token → Workers AI Read.
                 </p>
               )}
+            </div>
+          </div>
+
+          {/* 3. AI Image-to-3D Mesh (.glb) Reconstruction Backend */}
+          <div className="space-y-2.5 border-t border-zinc-800 pt-3">
+            <div className="flex items-center gap-1.5">
+              <Box className="h-3.5 w-3.5 text-indigo-400" />
+              <span className="text-[11px] font-medium text-zinc-200">
+                3. AI Image-to-3D Mesh (.glb) Backend
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1">
+              {(['tripo', 'fal', 'local'] as const).map((mp) => (
+                <button
+                  key={mp}
+                  type="button"
+                  data-testid={`settings-mesh3d-provider-${mp}`}
+                  onClick={() => switchMesh3dProvider(mp)}
+                  className={`rounded-md border py-1.5 text-[10px] font-medium ${
+                    mesh3dProvider === mp
+                      ? 'border-indigo-400 bg-indigo-500/20 text-indigo-200'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                  }`}
+                >
+                  {mp === 'tripo' ? 'Tripo3D v3' : mp === 'fal' ? 'fal.ai' : 'Local 3D'}
+                </button>
+              ))}
+            </div>
+
+            {mesh3dProvider === 'local' && (
+              <div>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  Local 3D Server Endpoint (POST multipart &ldquo;image&rdquo;)
+                </label>
+                <input
+                  type="text"
+                  data-testid="settings-mesh3d-local-url-input"
+                  value={mesh3dLocalUrl}
+                  onChange={(e) => setMesh3dLocalUrl(e.target.value)}
+                  placeholder="http://localhost:8080/generate"
+                  className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block text-[11px] text-zinc-400">3D Mesh Model</label>
+              <input
+                type="text"
+                data-testid="settings-mesh3d-model-input"
+                value={mesh3dModel}
+                onChange={(e) => setMesh3dModel(e.target.value)}
+                className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+              />
+              <div className="mt-1 flex flex-wrap gap-1">
+                {MESH3D_MODEL_PRESETS[mesh3dProvider].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setMesh3dModel(m)}
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                      mesh3dModel.trim() === m
+                        ? 'bg-indigo-500/25 text-indigo-200'
+                        : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] text-zinc-400">
+                {mesh3dProvider === 'tripo'
+                  ? 'Tripo3D v3 API Key'
+                  : mesh3dProvider === 'fal'
+                    ? 'fal.ai API Key'
+                    : 'Local Server Token (Optional)'}
+              </label>
+              <input
+                type="password"
+                data-testid="settings-mesh3d-api-key-input"
+                value={mesh3dApiKey}
+                onChange={(e) => setMesh3dApiKey(e.target.value)}
+                placeholder={
+                  mesh3dProvider === 'tripo'
+                    ? 'tsk_... from platform.tripo3d.ai'
+                    : mesh3dProvider === 'fal'
+                      ? 'fal.ai key (~$0.02/mesh with TRELLIS)'
+                      : 'Optional Bearer token for local 3D bridge'
+                }
+                className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+              />
+              <p className="mt-1 text-[10px] text-zinc-500">
+                No API key? Download any Photoreal PNG, drop it into free trellis2.app or Hunyuan3D Space, and click &ldquo;Load .glb&rdquo; to orbit it here.
+              </p>
             </div>
           </div>
 

@@ -48,9 +48,12 @@ export function computeTopVerticalBounds(
   layerContext: Pick<LayerContext, 'tucked' | 'activeBottomWaistbandY'>,
 ): TopVerticalBounds {
   const gp = fit.geometryParams;
-  const hpsY = body.shoulderY + 0.012;
+  const hpsY = Math.min(
+    body.neckBaseY - 0.014,
+    body.shoulderY + Math.max(0.022, (body.neckBaseY - body.shoulderY) * 0.5),
+  );
   const topY = item.neckline === 'strapless' ? body.chestY + 0.04 : hpsY;
-  const rawHemY = Math.max(body.kneeY, hpsY - gp.lengthM);
+  const rawHemY = Math.max(body.kneeY, body.shoulderY + 0.012 - gp.lengthM);
   const tuckWaistY = layerContext.activeBottomWaistbandY ?? body.waistY;
   const effectiveHemY = layerContext.tucked
     ? Math.max(rawHemY, tuckWaistY - 0.03)
@@ -74,7 +77,7 @@ export function computeTopRenderEnvelopeAtY(
   y: number,
 ): { rx: number; rz: number } {
   const gp = fit.geometryParams;
-  const clearanceM = 0.006;
+  const clearanceM = 0.0065;
   const { hpsY, topY, rawHemY, effectiveHemY, tuckWaistY } = computeTopVerticalBounds(
     body,
     fit,
@@ -143,35 +146,44 @@ export function computeTopRenderEnvelopeAtY(
   } else {
     rx = Math.max(b.rx + clearanceM, targetRx);
     rz = Math.max(b.rz + clearanceM, targetRz);
-    // Untucked tops drape smoothly outside active trouser waistbands & front pleats
+    // Untucked tops drape smoothly outside active trouser waistbands, pleats & hip flare
     if (
       layerContext.activeBottomWaistbandY !== undefined &&
       y <= layerContext.activeBottomWaistbandY + 0.025
     ) {
       const overBlend = Math.min(1, Math.max(0, (layerContext.activeBottomWaistbandY + 0.025 - y) / 0.035));
       const smooth = overBlend * overBlend * (3 - 2 * overBlend);
-      const clearRx = Math.max(b.rx + 0.019, (layerContext.activeBottomWaistRx ?? b.rx) + 0.008);
-      const clearRz = Math.max(b.rz + 0.019, (layerContext.activeBottomWaistRz ?? b.rz) + 0.008);
+      const clearRx = Math.max(b.rx + 0.034, (layerContext.activeBottomWaistRx ?? b.rx) + 0.014);
+      const clearRz = Math.max(b.rz + 0.03, (layerContext.activeBottomWaistRz ?? b.rz) + 0.014);
       rx = Math.max(rx, rx + (clearRx - rx) * smooth);
       rz = Math.max(rz, rz + (clearRz - rz) * smooth);
     }
   }
 
   const frac = Math.min(1, Math.max(0, (y - effectiveHemY) / Math.max(0.05, topY - effectiveHemY)));
-  const isShoulderCap = frac > 0.88 && item.neckline !== 'strapless';
+  const isShoulderCap = frac > 0.91 && item.neckline !== 'strapless';
   const neckRing = body.torsoRings[body.torsoRings.length - 1]!;
-  const capT = isShoulderCap ? (frac - 0.88) / 0.12 : 0;
+  const capT = isShoulderCap ? (frac - 0.91) / 0.09 : 0;
+  const capEase = capT * capT; // stay full across outer deltoid & scapulae, then sweep into neck
   const shoulderBoost =
-    frac > 0.72 && frac < 0.92 ? Math.min(0.032, gp.shoulderDropM * 0.65) : 0;
+    frac > 0.72 && frac < 0.94 ? Math.min(0.032, gp.shoulderDropM * 0.65) : 0;
 
-  const finalRx = isShoulderCap
-    ? rx * (1 - capT) + Math.max(neckRing.rx + 0.012, rx * 0.46) * capT
+  const neckTargetRx = Math.min(neckRing.rx, body.shoulderHalfWidthM * 0.44) + 0.016;
+  const neckTargetRz = Math.min(neckRing.rz, body.shoulderHalfWidthM * 0.44) + 0.016;
+  const shapedRx = isShoulderCap
+    ? (rx + shoulderBoost) * (1 - capEase) + Math.max(neckTargetRx, rx * 0.48) * capEase
     : rx + shoulderBoost;
-  const finalRz = isShoulderCap
-    ? rz * (1 - capT) + Math.max(neckRing.rz + 0.012, rz * 0.56) * capT
+  const shapedRz = isShoulderCap
+    ? rz * (1 - capEase) + Math.max(neckTargetRz, rz * 0.58) * capEase
     : rz;
 
-  return { rx: finalRx, rz: finalRz };
+  // Guarantee upper-back scapulae & shoulder cap never poke through the tapered top shell
+  const minClearRx = frac > 0.65 ? b.rx + 0.009 : b.rx + 0.002;
+  const minClearRz = frac > 0.65 ? b.rz + 0.013 : b.rz + 0.002;
+  return {
+    rx: Math.max(shapedRx, minClearRx),
+    rz: Math.max(shapedRz, minClearRz),
+  };
 }
 
 /**
@@ -186,7 +198,10 @@ export function computeDressRenderEnvelopeAtY(
 ): { rx: number; rz: number } {
   const gp = fit.geometryParams;
   const clearanceM = 0.0065;
-  const hpsY = body.shoulderY + 0.012;
+  const hpsY = Math.min(
+    body.neckBaseY - 0.014,
+    body.shoulderY + Math.max(0.022, (body.neckBaseY - body.shoulderY) * 0.5),
+  );
   const topY = item.neckline === 'strapless' ? body.chestY + 0.04 : hpsY;
   const hemY = Math.max(body.floorY + 0.025, hpsY - gp.lengthM);
 
@@ -238,8 +253,13 @@ export function computeDressRenderEnvelopeAtY(
   }
   const neckRing = body.torsoRings[body.torsoRings.length - 1]!;
   const capT = (frac - 0.92) / 0.08;
+  const capEase = capT * capT;
+  const neckTargetRx = Math.min(neckRing.rx, body.shoulderHalfWidthM * 0.44) + 0.016;
+  const neckTargetRz = Math.min(neckRing.rz, body.shoulderHalfWidthM * 0.44) + 0.016;
+  const shapedRx = baseRx * (1 - capEase) + Math.max(neckTargetRx, baseRx * 0.48) * capEase;
+  const shapedRz = baseRz * (1 - capEase) + Math.max(neckTargetRz, baseRz * 0.58) * capEase;
   return {
-    rx: baseRx * (1 - capT) + Math.max(neckRing.rx + 0.014, baseRx * 0.48) * capT,
-    rz: baseRz * (1 - capT) + Math.max(neckRing.rz + 0.014, baseRz * 0.58) * capT,
+    rx: Math.max(shapedRx, minRx + 0.003),
+    rz: Math.max(shapedRz, minRz + 0.007),
   };
 }

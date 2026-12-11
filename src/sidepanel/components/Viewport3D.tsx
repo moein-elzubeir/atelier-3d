@@ -1,9 +1,10 @@
 import { ContactShadows, OrbitControls } from '@react-three/drei';
 import { Canvas, useThree } from '@react-three/fiber';
-import { Loader2, RotateCcw, Settings, Sparkles, X } from 'lucide-react';
+import { Box, Download, Loader2, RotateCcw, Settings, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import {
   deformGlbMannequin,
@@ -19,6 +20,7 @@ import { defaultMeshRegistry } from '@/engine/registry';
 import type { BodyLandmarks, GarmentMeshOutput } from '@/engine/types';
 import { getFootwearHeelElevationCm } from '@/fit/easeTables';
 import type { ZoneFitStatus } from '@/fit/fitEngine';
+import { convertImageTo3dGlb, type Ai3dMeshResult } from '@/render/mesh3dClient';
 import {
   lookupCachedPhotorealRender,
   runPhotorealLookRender,
@@ -357,6 +359,133 @@ function GarmentMeshItem({
   );
 }
 
+function disposeObject3dResources(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    obj.geometry?.dispose();
+    const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+    for (const mat of mats) {
+      for (const value of Object.values(mat)) {
+        if (value instanceof THREE.Texture) {
+          value.dispose();
+        }
+      }
+      mat.dispose();
+    }
+  });
+}
+
+/**
+ * Renders an AI-reconstructed or user-imported `.glb` 3D mesh directly inside the live
+ * Three.js studio scene, auto-normalized to `targetHeightM`, centered at X=0/Z=0, and
+ * grounded cleanly on the studio floor (y = 0) with full 360° OrbitControls.
+ */
+function AiGeneratedGlbScene({
+  glbBlob,
+  targetHeightM,
+  onParseError,
+}: {
+  glbBlob: Blob;
+  targetHeightM: number;
+  onParseError?: (msg: string) => void;
+}) {
+  const invalidate = useThree((s) => s.invalidate);
+  const [group, setGroup] = useState<THREE.Group | null>(null);
+  const liveGroupRef = useRef<THREE.Group | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const load = async () => {
+      const buf =
+        typeof glbBlob.arrayBuffer === 'function'
+          ? await glbBlob.arrayBuffer()
+          : await new Response(glbBlob).arrayBuffer();
+      const loader = new GLTFLoader();
+      const gltf = await loader.parseAsync(buf, '');
+
+      if (cancelled) {
+        disposeObject3dResources(gltf.scene);
+        return;
+      }
+
+      const wrapper = new THREE.Group();
+      const model = gltf.scene;
+      model.updateMatrixWorld(true);
+
+      const box = new THREE.Box3().setFromObject(model);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      const rawHeight = Math.max(1e-4, size.y);
+      const scale = targetHeightM / rawHeight;
+      model.scale.multiplyScalar(scale);
+      model.updateMatrixWorld(true);
+
+      const scaledBox = new THREE.Box3().setFromObject(model);
+      const scaledCenter = new THREE.Vector3();
+      scaledBox.getCenter(scaledCenter);
+      model.position.x -= scaledCenter.x;
+      model.position.z -= scaledCenter.z;
+      model.position.y -= scaledBox.min.y;
+
+      model.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+          const mats = Array.isArray(obj.material)
+            ? obj.material
+            : obj.material
+              ? [obj.material]
+              : [];
+          for (const m of mats) {
+            if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
+              m.envMapIntensity = Math.max(0.7, m.envMapIntensity || 0.85);
+            }
+          }
+        }
+      });
+
+      wrapper.add(model);
+
+      const prev = liveGroupRef.current;
+      liveGroupRef.current = wrapper;
+      setGroup(wrapper);
+      if (prev && prev !== wrapper) {
+        disposeObject3dResources(prev);
+      }
+      invalidate();
+    };
+
+    load().catch((err) => {
+      if (!cancelled) {
+        onParseError?.(
+          `Could not parse .glb file: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [glbBlob, targetHeightM, invalidate, onParseError]);
+
+  useEffect(
+    () => () => {
+      if (liveGroupRef.current) {
+        disposeObject3dResources(liveGroupRef.current);
+        liveGroupRef.current = null;
+      }
+    },
+    [],
+  );
+
+  if (!group) return null;
+  return <primitive object={group} />;
+}
+
 export function Viewport3D() {
   const activeProfile = useStudioStore((s) => s.activeProfile);
   const garments = useStudioStore((s) => s.garments);
@@ -372,6 +501,7 @@ export function Viewport3D() {
   const modestyMeshRef = useRef<THREE.Mesh | null>(null);
   const captureApiRef = useRef<CaptureBridgeApi | null>(null);
   const renderAbortRef = useRef<AbortController | null>(null);
+  const mesh3dAbortRef = useRef<AbortController | null>(null);
 
   const [contextLost, setContextLost] = useState(false);
   const [baseGlb, setBaseGlb] = useState<CachedGlbMannequin | null>(null);
@@ -379,6 +509,10 @@ export function Viewport3D() {
   const [renderingLook, setRenderingLook] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [photorealResult, setPhotorealResult] = useState<PhotorealRenderResult | null>(null);
+  const [converting3d, setConverting3d] = useState(false);
+  const [convert3dStatus, setConvert3dStatus] = useState<string | null>(null);
+  const [convert3dError, setConvert3dError] = useState<string | null>(null);
+  const [aiMeshResult, setAiMeshResult] = useState<Ai3dMeshResult | null>(null);
 
   const garmentsById = useMemo(
     () => new Map(garments.map((g) => [g.id, g])),
@@ -460,21 +594,32 @@ export function Viewport3D() {
 
   const shadowBakeKey = useMemo(
     () =>
-      `${baseGlb ? 'glb' : 'proc'}-${activeProfile.frame}-${activeProfile.heightCm}-${activeProfile.inseamCm}-${resolvedScene.items
+      `${aiMeshResult ? 'ai-glb' : baseGlb ? 'glb' : 'proc'}-${activeProfile.frame}-${activeProfile.heightCm}-${activeProfile.inseamCm}-${resolvedScene.items
         .map((i) => `${i.item.id}:${i.slotState.sizeLabel}:${i.slotState.tucked}:${i.slotState.openFront}`)
         .join('|')}`,
-    [baseGlb, activeProfile.frame, activeProfile.heightCm, activeProfile.inseamCm, resolvedScene.items],
+    [aiMeshResult, baseGlb, activeProfile.frame, activeProfile.heightCm, activeProfile.inseamCm, resolvedScene.items],
   );
 
-  // Dismiss stale photoreal overlay whenever outfit or body measurements change
+  // Dismiss stale photoreal overlay & AI 3D mesh whenever outfit or body measurements change
   useEffect(() => {
     setPhotorealResult(null);
+    setAiMeshResult(null);
     setRenderError(null);
-  }, [shadowBakeKey, activeProfile.chestCm, activeProfile.waistCm, activeProfile.hipCm]);
+    setConvert3dError(null);
+  }, [
+    activeProfile.frame,
+    activeProfile.heightCm,
+    activeProfile.inseamCm,
+    activeProfile.chestCm,
+    activeProfile.waistCm,
+    activeProfile.hipCm,
+    resolvedScene.items,
+  ]);
 
   useEffect(
     () => () => {
       renderAbortRef.current?.abort();
+      mesh3dAbortRef.current?.abort();
     },
     [],
   );
@@ -493,6 +638,7 @@ export function Viewport3D() {
     async (forceRefresh = false) => {
       if (renderingLook) return;
       setRenderError(null);
+      setConvert3dError(null);
       setRenderingLook(true);
 
       const abort = new AbortController();
@@ -567,7 +713,73 @@ export function Viewport3D() {
     setRenderingLook(false);
   };
 
-  const effectiveShowHeatmap = showFitHeatmap && !suppressHeatmap;
+  const handleConvertTo3dMesh = useCallback(async () => {
+    if (!photorealResult || converting3d) return;
+    setConvert3dError(null);
+    setConverting3d(true);
+    setConvert3dStatus('Preparing render for 3D reconstruction…');
+
+    const abort = new AbortController();
+    mesh3dAbortRef.current = abort;
+
+    try {
+      const meshResult = await convertImageTo3dGlb({
+        imageBlob: photorealResult.renderBlob,
+        settings,
+        sourceHash: photorealResult.hash,
+        signal: abort.signal,
+        onProgress: (status) => setConvert3dStatus(status),
+      });
+      setAiMeshResult(meshResult);
+      setPhotorealResult(null);
+    } catch (err) {
+      if (!abort.signal.aborted) {
+        setConvert3dError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setConverting3d(false);
+      setConvert3dStatus(null);
+      if (mesh3dAbortRef.current === abort) {
+        mesh3dAbortRef.current = null;
+      }
+    }
+  }, [photorealResult, converting3d, settings]);
+
+  const handleCancelConvert3d = () => {
+    mesh3dAbortRef.current?.abort();
+    setConverting3d(false);
+    setConvert3dStatus(null);
+  };
+
+  const handleImportGlbFile = useCallback((file: File) => {
+    setConvert3dError(null);
+    setRenderError(null);
+    setAiMeshResult({
+      glbBlob: file,
+      provider: 'manual',
+      model: file.name,
+      fromCache: false,
+      label: file.name,
+    });
+    setPhotorealResult(null);
+  }, []);
+
+  const handleDownloadAiGlb = useCallback(() => {
+    if (!aiMeshResult) return;
+    const url = URL.createObjectURL(aiMeshResult.glbBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `atelier-3d-mesh-${aiMeshResult.provider}-${(aiMeshResult.sourceHash ?? 'look').slice(0, 8)}.glb`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [aiMeshResult]);
+
+  const handleGlbParseError = useCallback((msg: string) => {
+    setAiMeshResult(null);
+    setRenderError(msg);
+  }, []);
+
+  const effectiveShowHeatmap = showFitHeatmap && !suppressHeatmap && !aiMeshResult;
 
   return (
     <div
@@ -643,29 +855,39 @@ export function Viewport3D() {
           />
 
           <group position={[0, 0, 0]}>
-            {activeMannequinGeo && (
-              <MannequinMesh
-                geometry={activeMannequinGeo}
-                skinToneHex={activeProfile.skinToneHex}
-                surface={activeProfile.mannequinSurface ?? 'glossy'}
+            {aiMeshResult ? (
+              <AiGeneratedGlbScene
+                glbBlob={aiMeshResult.glbBlob}
+                targetHeightM={activeProfile.heightCm / 100}
+                onParseError={handleGlbParseError}
               />
+            ) : (
+              <>
+                {activeMannequinGeo && (
+                  <MannequinMesh
+                    geometry={activeMannequinGeo}
+                    skinToneHex={activeProfile.skinToneHex}
+                    surface={activeProfile.mannequinSurface ?? 'glossy'}
+                  />
+                )}
+                {/* Hidden except during blueprint capture when no upper-body garment is equipped */}
+                <mesh ref={modestyMeshRef} geometry={modestyTankGeo} visible={false}>
+                  <meshStandardMaterial color="#f2f3f5" roughness={0.78} metalness={0.0} />
+                </mesh>
+                {resolvedScene.items.map((resolved) => (
+                  <GarmentMeshItem
+                    key={`${resolved.slot}:${resolved.item.id}`}
+                    body={resolvedScene.body}
+                    resolved={resolved}
+                    showFitHeatmap={effectiveShowHeatmap}
+                    onSelect={() => {
+                      setSelectedSlot(resolved.slot);
+                      setActiveTab('fit');
+                    }}
+                  />
+                ))}
+              </>
             )}
-            {/* Hidden except during blueprint capture when no upper-body garment is equipped */}
-            <mesh ref={modestyMeshRef} geometry={modestyTankGeo} visible={false}>
-              <meshStandardMaterial color="#f2f3f5" roughness={0.78} metalness={0.0} />
-            </mesh>
-            {resolvedScene.items.map((resolved) => (
-              <GarmentMeshItem
-                key={`${resolved.slot}:${resolved.item.id}`}
-                body={resolvedScene.body}
-                resolved={resolved}
-                showFitHeatmap={effectiveShowHeatmap}
-                onSelect={() => {
-                  setSelectedSlot(resolved.slot);
-                  setActiveTab('fit');
-                }}
-              />
-            ))}
           </group>
 
           <OrbitControls
@@ -683,7 +905,23 @@ export function Viewport3D() {
       {/* Compact viewport overlay controls */}
       <div className="pointer-events-none absolute top-2.5 right-2.5 left-2.5 flex items-start justify-between gap-2">
         <div className="pointer-events-auto flex flex-col gap-1">
-          {resolvedScene.allLayeringConflicts.length > 0 && (
+          {aiMeshResult && (
+            <div
+              data-testid="ai-mesh-badge"
+              className="inline-flex items-center gap-1.5 rounded-md border border-indigo-400/50 bg-indigo-950/90 px-2 py-1 text-[11px] font-medium text-indigo-100 shadow backdrop-blur"
+            >
+              <Box className="h-3 w-3 text-indigo-300" />
+              <span>AI 3D Mesh</span>
+              <span className="text-indigo-300">·</span>
+              <span className="capitalize text-indigo-200">{aiMeshResult.provider}</span>
+              {aiMeshResult.fromCache && (
+                <span className="rounded bg-emerald-500/20 px-1 text-[10px] text-emerald-300">
+                  Cached
+                </span>
+              )}
+            </div>
+          )}
+          {!aiMeshResult && resolvedScene.allLayeringConflicts.length > 0 && (
             <div
               data-testid="layering-conflict-badge"
               className="max-w-[220px] rounded-md border border-amber-500/40 bg-amber-950/85 px-2.5 py-1 text-[11px] text-amber-200 backdrop-blur"
@@ -693,7 +931,30 @@ export function Viewport3D() {
           )}
         </div>
         <div className="pointer-events-auto flex items-center gap-1.5">
-          {renderingLook ? (
+          {aiMeshResult ? (
+            <>
+              <button
+                type="button"
+                data-testid="download-ai-glb-btn"
+                onClick={handleDownloadAiGlb}
+                title="Download .glb 3D mesh"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-900/85 px-2 py-1 text-[11px] text-zinc-200 backdrop-blur hover:bg-zinc-800"
+              >
+                <Download className="h-3 w-3" />
+                .glb
+              </button>
+              <button
+                type="button"
+                data-testid="exit-ai-mesh-btn"
+                onClick={() => setAiMeshResult(null)}
+                title="Return to live editable parametric 3D mannequin"
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-400/50 bg-indigo-600/90 px-2.5 py-1 text-[11px] font-medium text-white shadow backdrop-blur hover:bg-indigo-500"
+              >
+                <X className="h-3 w-3" />
+                Back to Parametric 3D
+              </button>
+            </>
+          ) : renderingLook ? (
             <button
               type="button"
               data-testid="cancel-render-look-btn"
@@ -772,7 +1033,7 @@ export function Viewport3D() {
         ))}
       </div>
 
-      {showFitHeatmap && (
+      {effectiveShowHeatmap && (
         <div className="pointer-events-none absolute bottom-2 left-2 flex flex-wrap gap-1.5 rounded-md bg-zinc-950/80 px-2 py-1 text-[10px] text-zinc-200 backdrop-blur">
           <span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full bg-red-500" />Tight</span>
           <span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full bg-amber-500" />Snug</span>
@@ -782,13 +1043,21 @@ export function Viewport3D() {
         </div>
       )}
 
-      {/* Fit-Locked Photoreal Render Overlay (Split-Wipe + 3D Fit Contour Verification) */}
+      {/* Fit-Locked Photoreal Render Overlay (Split-Wipe + 3D Fit Contour + Convert to 3D Mesh) */}
       {photorealResult && (
         <PhotorealOverlay
           result={photorealResult}
           rendering={renderingLook}
+          converting3d={converting3d}
+          convert3dStatus={convert3dStatus}
+          convert3dError={convert3dError}
           onClose={() => setPhotorealResult(null)}
           onRerender={() => handleRenderLook(true)}
+          onConvertTo3d={handleConvertTo3dMesh}
+          onCancelConvert3d={handleCancelConvert3d}
+          onImportGlb={handleImportGlbFile}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onClearConvert3dError={() => setConvert3dError(null)}
         />
       )}
     </div>

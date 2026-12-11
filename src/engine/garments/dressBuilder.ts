@@ -18,7 +18,10 @@ export function buildDressMesh(
 ): GarmentMeshOutput {
   const gp = fit.geometryParams;
   const clearanceM = 0.0065;
-  const hpsY = body.shoulderY + 0.012;
+  const hpsY = Math.min(
+    body.neckBaseY - 0.014,
+    body.shoulderY + Math.max(0.022, (body.neckBaseY - body.shoulderY) * 0.5),
+  );
   const topY = item.neckline === 'strapless' ? body.chestY + 0.04 : hpsY;
   const hemY = Math.max(body.floorY + 0.025, hpsY - gp.lengthM);
 

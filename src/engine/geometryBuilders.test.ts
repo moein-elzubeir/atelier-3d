@@ -6,6 +6,7 @@ import { circumferenceToEllipseRadii, computeBodyLandmarks } from './bodyLandmar
 import { resolveOutfitLayering } from './layeringEngine';
 import { buildMannequinGeometry } from './mannequinBuilder';
 import { buildDualShellOpenFront, buildLimbTube, loftRingsToGeometry } from './meshUtils';
+import { buildSleevesGeometry } from './garments/topBuilder';
 import { defaultMeshRegistry } from './registry';
 
 function assertValidGeometry(geo: THREE.BufferGeometry, label: string): void {
@@ -405,5 +406,81 @@ describe('parametric 3D engine & layering', () => {
     expect(tuckedAtWb.rz).toBeLessThan(lowRiseBottomOut.waistbandRz!);
     lowRiseTopOut.geometry.dispose();
     lowRiseBottomOut.geometry.dispose();
+  });
+
+  it('keeps oversized long-sleeve top shoulder cap outside upper-back torso and sleeves aligned with elbow centerline', async () => {
+    const profile = DEFAULT_BODY_PROFILES[0]!;
+    const baseTee = STARTER_GARMENTS.find((g) => g.id === 'starter-tee')!;
+    const oversizedLongSleeve: GarmentItem = {
+      ...baseTee,
+      id: 'test-oversized-ls',
+      fitIntent: 'oversized',
+      sleeveStyle: 'long',
+      sizes: baseTee.sizes.map((s) => ({
+        ...s,
+        chestGarmentCm: (s.chestGarmentCm ?? 108) + 14,
+        shoulderCm: (s.shoulderCm ?? 46) + 8,
+        sleeveLengthCm: 62,
+      })),
+    };
+
+    const garments = new Map<string, GarmentItem>([[oversizedLongSleeve.id, oversizedLongSleeve]]);
+    const scene = resolveOutfitLayering(profile, garments, {
+      top: { itemId: oversizedLongSleeve.id, sizeLabel: 'M', tucked: false },
+    });
+    const resolvedTop = scene.items[0]!;
+    const built = await defaultMeshRegistry.buildGarment(
+      scene.body,
+      resolvedTop.fit,
+      resolvedTop.item,
+      resolvedTop.layerContext,
+    );
+    assertValidGeometry(built.geometry, 'oversized-long-sleeve');
+
+    // Upper-back shoulder cap must strictly clear body torso cross-section up to hpsY
+    for (const y of [scene.body.shoulderY, scene.body.shoulderY + 0.015, scene.body.neckBaseY - 0.015]) {
+      const b = scene.body.sampleTorsoAtY(y);
+      const env = built.renderEnvelopeAtY!(y);
+      expect(env.rx).toBeGreaterThan(b.rx + 0.008);
+      expect(env.rz).toBeGreaterThan(b.rz + 0.012);
+    }
+
+    // Verify right-sleeve vertices around elbow stay strictly outside arm elbow radius along arm axis
+    const sleevesGeo = buildSleevesGeometry(
+      scene.body,
+      resolvedTop.fit,
+      resolvedTop.item,
+      scene.body.leftArm.bicepRadiusM,
+      0.0065,
+    )!;
+    const arm = scene.body.rightArm;
+    const elbowDist = arm.lengthM * 0.5;
+    const [ox, oy, oz] = arm.shoulderOrigin;
+    const [dx, dy, dz] = arm.direction;
+    const pos = sleevesGeo.getAttribute('position');
+    let elbowVerts = 0;
+    let minRadialClearance = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      if (x <= 0) continue; // right arm only
+      const vx = x - ox;
+      const vy = y - oy;
+      const vz = z - oz;
+      const along = vx * dx + vy * dy + vz * dz;
+      if (Math.abs(along - elbowDist) < 0.025) {
+        const px = vx - along * dx;
+        const py = vy - along * dy;
+        const pz = vz - along * dz;
+        const radial = Math.hypot(px, py, pz);
+        if (radial < minRadialClearance) minRadialClearance = radial;
+        elbowVerts++;
+      }
+    }
+    expect(elbowVerts).toBeGreaterThan(10);
+    expect(minRadialClearance).toBeGreaterThan(arm.elbowRadiusM + 0.015);
+    sleevesGeo.dispose();
+    built.geometry.dispose();
   });
 });

@@ -365,39 +365,54 @@ export function FitInspector() {
         </div>
       </div>
 
-      {/* Styling toggles (Tuck / Open Front) */}
-      {(slot === 'top' || slot === 'outerwear') && (
-        <div className="flex gap-2">
-          {slot === 'top' && (
-            <button
-              type="button"
-              data-testid="toggle-tuck-btn"
-              onClick={() => updateSlotState('top', { tucked: !slotState.tucked })}
-              className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs font-medium ${
-                slotState.tucked
-                  ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
-              }`}
-            >
-              {slotState.tucked ? 'Tucked In' : 'Untucked'}
-            </button>
-          )}
-          {slot === 'outerwear' && (
-            <button
-              type="button"
-              data-testid="toggle-open-front-btn"
-              onClick={() => updateSlotState('outerwear', { openFront: !slotState.openFront })}
-              className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs font-medium ${
-                slotState.openFront
-                  ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
-              }`}
-            >
-              {slotState.openFront ? 'Open Front (Lined)' : 'Closed Front'}
-            </button>
-          )}
-        </div>
-      )}
+      {/* Styling & Texture quick toggles (Tuck / Open Front / Solid vs Photo Swatch) */}
+      <div className="flex flex-wrap gap-2">
+        {slot === 'top' && (
+          <button
+            type="button"
+            data-testid="toggle-tuck-btn"
+            onClick={() => updateSlotState('top', { tucked: !slotState.tucked })}
+            className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs font-medium ${
+              slotState.tucked
+                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
+                : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+            }`}
+          >
+            {slotState.tucked ? 'Tucked In' : 'Untucked'}
+          </button>
+        )}
+        {slot === 'outerwear' && (
+          <button
+            type="button"
+            data-testid="toggle-open-front-btn"
+            onClick={() => updateSlotState('outerwear', { openFront: !slotState.openFront })}
+            className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs font-medium ${
+              slotState.openFront
+                ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
+                : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+            }`}
+          >
+            {slotState.openFront ? 'Open Front (Lined)' : 'Closed Front'}
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="toggle-solid-texture-btn"
+          onClick={() =>
+            updateGarmentTexture(item.id, {
+              mode: item.texture.mode === 'solid_pbr' ? 'tiled_swatch' : 'solid_pbr',
+            })
+          }
+          title="Switch between solid fabric color (cleanest 3D look) and captured photo swatch"
+          className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs font-medium ${
+            item.texture.mode === 'solid_pbr'
+              ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
+              : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+          }`}
+        >
+          {item.texture.mode === 'solid_pbr' ? 'Texture: Solid PBR' : 'Texture: Photo Swatch'}
+        </button>
+      </div>
 
       {/* Zone-by-zone ease breakdown */}
       <div className="space-y-1.5">

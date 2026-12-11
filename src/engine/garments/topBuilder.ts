@@ -45,10 +45,10 @@ export function buildSleevesGeometry(
     return null;
   }
 
-  const bicepR = Math.max(minArmRadiusM + layerClearanceM, gp.bicepCircM / (2 * Math.PI));
-  const elbowR = Math.max(body.leftArm.elbowRadiusM + layerClearanceM + 0.004, bicepR * 0.9);
+  const bicepR = Math.max(minArmRadiusM + layerClearanceM + 0.005, gp.bicepCircM / (2 * Math.PI));
+  const elbowR = Math.max(body.leftArm.elbowRadiusM + layerClearanceM + 0.014, bicepR * 0.93);
   const cuffR = Math.max(
-    body.leftArm.wristRadiusM + layerClearanceM + 0.005,
+    body.leftArm.wristRadiusM + layerClearanceM + 0.01,
     Math.min(bicepR * 0.96, gp.cuffCircM / (2 * Math.PI)),
   );
   const len = Math.min(body.leftArm.lengthM * 1.15, gp.sleeveLengthM);
@@ -56,24 +56,29 @@ export function buildSleevesGeometry(
 
   const sleeves: Array<{ geometry: THREE.BufferGeometry; materialIndex: number }> = [];
   for (const arm of [body.leftArm, body.rightArm]) {
-    const startOrigin: [number, number, number] = [
-      arm.shoulderOrigin[0] + arm.side * Math.min(0.028, dropOffset * 0.38),
-      arm.shoulderOrigin[1] - Math.min(0.022, dropOffset * 0.3),
-      arm.shoulderOrigin[2],
-    ];
+    const capShiftX = arm.side * Math.min(0.012, dropOffset * 0.2);
+    const capShiftY = -Math.min(0.006, dropOffset * 0.1);
 
-    const distFractions = [-0.038 / Math.max(0.1, len), 0.02, 0.2, 0.44, 0.56, 0.72, 0.88, 0.93, 1.0];
+    const distFractions = [-0.044 / Math.max(0.1, len), 0.02, 0.2, 0.42, 0.5, 0.58, 0.72, 0.88, 0.93, 1.0];
     const isLongSleeve = len > 0.34;
     const isCuffedShirt = isLongSleeve && (item.subType === 'shirt' || item.subType === 'sweater');
     const stations = distFractions.map((frac, idx) => {
       const distM = frac * len;
-      const { point, tangent } = sampleArmCenterAndTangent(arm, distM, startOrigin);
+      const { point: basePt, tangent } = sampleArmCenterAndTangent(arm, distM);
       const t = Math.max(0, Math.min(1, frac));
+      // Apply drop-shoulder offset ONLY at shoulder cap and smoothly re-center on true arm axis before elbow
+      const dropWeight = Math.max(0, 1 - t / 0.32);
+      const smoothDrop = dropWeight * dropWeight;
+      const point: [number, number, number] = [
+        basePt[0] + capShiftX * smoothDrop,
+        basePt[1] + capShiftY * smoothDrop,
+        basePt[2],
+      ];
       let r =
         idx === 0
-          ? bicepR * 0.95
+          ? bicepR * 0.86
           : t < 0.08
-            ? bicepR * 1.02
+            ? bicepR * 1.01
             : t < 0.5
               ? bicepR + (elbowR - bicepR) * ((t - 0.08) / 0.42)
               : elbowR + (cuffR - elbowR) * ((t - 0.5) / 0.5);
@@ -155,7 +160,10 @@ export function buildTopMesh(
         // Subtle front center button placket on shirts
         const absT = Math.abs(Math.atan2(Math.sin(theta), Math.cos(theta)));
         const placket = isShirt && frac < 0.92 && absT < 0.095 ? 0.015 * Math.cos((absT / 0.095) * Math.PI * 0.5) : 0;
-        return 1 + gatherWeight * wave + placket;
+        // Gentle posterior shoulder-blade (scapula) square-off clearance on upper back
+        const backCorner = frac > 0.62 ? Math.max(0, -Math.cos(theta)) * Math.abs(Math.sin(theta)) : 0;
+        const scapulaEase = frac > 0.62 ? 0.055 * backCorner * Math.sin(Math.min(1, (frac - 0.62) / 0.38) * Math.PI) : 0;
+        return 1 + gatherWeight * wave + placket + scapulaEase;
       },
       shadeMod: (theta) => {
         const wave =

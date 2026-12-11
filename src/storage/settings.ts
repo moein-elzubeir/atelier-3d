@@ -1,5 +1,6 @@
 export type LlmProviderId = 'gemini' | 'openai' | 'anthropic' | 'local';
 export type RenderProviderId = 'cloudflare' | 'gemini' | 'openai' | 'local';
+export type Mesh3dProviderId = 'tripo' | 'fal' | 'local';
 
 export interface PhotorealRenderSettings {
   provider: RenderProviderId;
@@ -12,6 +13,15 @@ export interface PhotorealRenderSettings {
   apiKeys: Partial<Record<RenderProviderId, string>>;
 }
 
+export interface Mesh3dSettings {
+  provider: Mesh3dProviderId;
+  models: Record<Mesh3dProviderId, string>;
+  /** Local Image-to-3D server endpoint (e.g. local Hunyuan3D / TRELLIS / TripoSR bridge). */
+  localUrl: string;
+  /** API key per Image-to-3D provider (Tripo3D `tsk_...` or fal.ai key). */
+  apiKeys: Partial<Record<Mesh3dProviderId, string>>;
+}
+
 export interface ExtensionSettings {
   provider: LlmProviderId;
   models: Record<LlmProviderId, string>;
@@ -20,12 +30,15 @@ export interface ExtensionSettings {
   localBaseUrl: string;
   /** Decoupled Photoreal Look Render settings (Cloudflare Workers AI FLUX.2, Gemini, OpenAI, or Local GPU). */
   photorealRender: PhotorealRenderSettings;
+  /** AI Image-to-3D `.glb` mesh reconstruction settings (Tripo3D v3, fal.ai TRELLIS, or Local 3D). */
+  mesh3d: Mesh3dSettings;
   activeProfileId: string;
   showFitHeatmap: boolean;
 }
 
 export const DEFAULT_LOCAL_BASE_URL = 'http://localhost:11434/v1';
 export const DEFAULT_LOCAL_RENDER_BASE_URL = 'http://localhost:8000/v1';
+export const DEFAULT_LOCAL_MESH3D_URL = 'http://localhost:8080/generate';
 
 export const DEFAULT_MODELS: Record<LlmProviderId, string> = {
   gemini: 'gemini-2.5-flash',
@@ -41,11 +54,24 @@ export const DEFAULT_RENDER_MODELS: Record<RenderProviderId, string> = {
   local: 'flux-kontext',
 };
 
+export const DEFAULT_MESH3D_MODELS: Record<Mesh3dProviderId, string> = {
+  tripo: 'v3.1-20260211',
+  fal: 'fal-ai/trellis',
+  local: 'hunyuan3d',
+};
+
 export const DEFAULT_PHOTOREAL_RENDER_SETTINGS: PhotorealRenderSettings = {
   provider: 'cloudflare',
   models: { ...DEFAULT_RENDER_MODELS },
   cloudflareAccountId: '',
   localBaseUrl: DEFAULT_LOCAL_RENDER_BASE_URL,
+  apiKeys: {},
+};
+
+export const DEFAULT_MESH3D_SETTINGS: Mesh3dSettings = {
+  provider: 'tripo',
+  models: { ...DEFAULT_MESH3D_MODELS },
+  localUrl: DEFAULT_LOCAL_MESH3D_URL,
   apiKeys: {},
 };
 
@@ -57,6 +83,11 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   photorealRender: {
     ...DEFAULT_PHOTOREAL_RENDER_SETTINGS,
     models: { ...DEFAULT_RENDER_MODELS },
+    apiKeys: {},
+  },
+  mesh3d: {
+    ...DEFAULT_MESH3D_SETTINGS,
+    models: { ...DEFAULT_MESH3D_MODELS },
     apiKeys: {},
   },
   activeProfileId: 'profile-neutral',
@@ -81,6 +112,27 @@ function mergePhotorealSettings(
       DEFAULT_LOCAL_RENDER_BASE_URL,
     models: {
       ...DEFAULT_RENDER_MODELS,
+      ...(base.models ?? {}),
+      ...(patch?.models ?? {}),
+    },
+    apiKeys: {
+      ...(base.apiKeys ?? {}),
+      ...(patch?.apiKeys ?? {}),
+    },
+  };
+}
+
+function mergeMesh3dSettings(
+  base: Mesh3dSettings,
+  patch?: Partial<Mesh3dSettings>,
+): Mesh3dSettings {
+  return {
+    provider: patch?.provider ?? base.provider ?? DEFAULT_MESH3D_SETTINGS.provider,
+    localUrl:
+      (patch?.localUrl ?? base.localUrl ?? DEFAULT_LOCAL_MESH3D_URL).trim() ||
+      DEFAULT_LOCAL_MESH3D_URL,
+    models: {
+      ...DEFAULT_MESH3D_MODELS,
       ...(base.models ?? {}),
       ...(patch?.models ?? {}),
     },
@@ -122,6 +174,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
       DEFAULT_PHOTOREAL_RENDER_SETTINGS,
       raw?.photorealRender,
     ),
+    mesh3d: mergeMesh3dSettings(DEFAULT_MESH3D_SETTINGS, raw?.mesh3d),
   };
 }
 
@@ -142,6 +195,7 @@ export async function saveSettings(patch: Partial<ExtensionSettings>): Promise<E
       ...(patch.apiKeys ?? {}),
     },
     photorealRender: mergePhotorealSettings(current.photorealRender, patch.photorealRender),
+    mesh3d: mergeMesh3dSettings(current.mesh3d, patch.mesh3d),
   };
 
   if (hasChromeLocalStorage()) {
@@ -187,5 +241,23 @@ export function getActiveRenderApiKey(settings: ExtensionSettings): string {
 }
 
 export function requiresRenderApiKey(provider: RenderProviderId): boolean {
+  return provider !== 'local';
+}
+
+export function getActiveMesh3dProvider(settings: ExtensionSettings): Mesh3dProviderId {
+  return settings.mesh3d?.provider ?? DEFAULT_MESH3D_SETTINGS.provider;
+}
+
+export function getActiveMesh3dModel(settings: ExtensionSettings): string {
+  const provider = getActiveMesh3dProvider(settings);
+  return (settings.mesh3d?.models?.[provider] ?? DEFAULT_MESH3D_MODELS[provider]).trim();
+}
+
+export function getActiveMesh3dApiKey(settings: ExtensionSettings): string {
+  const provider = getActiveMesh3dProvider(settings);
+  return (settings.mesh3d?.apiKeys?.[provider] ?? '').trim();
+}
+
+export function requiresMesh3dApiKey(provider: Mesh3dProviderId): boolean {
   return provider !== 'local';
 }
