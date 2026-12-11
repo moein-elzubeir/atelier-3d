@@ -1,12 +1,14 @@
 export type LlmProviderId = 'gemini' | 'openai' | 'anthropic' | 'local';
-export type RenderProviderId = 'gemini' | 'openai' | 'local';
+export type RenderProviderId = 'cloudflare' | 'gemini' | 'openai' | 'local';
 
 export interface PhotorealRenderSettings {
   provider: RenderProviderId;
   models: Record<RenderProviderId, string>;
+  /** Cloudflare Account ID used for Workers AI FLUX.2 multi-reference editing. */
+  cloudflareAccountId: string;
   /** Base URL for a local OpenAI-compatible image-edit server (e.g. FLUX.1-Kontext / Qwen-Image-Edit / LocalAI). */
   localBaseUrl: string;
-  /** Optional override key for the render provider; when blank, Gemini/OpenAI automatically reuse `apiKeys[provider]`. */
+  /** API token/key per render provider; when blank, Gemini/OpenAI automatically reuse `apiKeys[provider]`. */
   apiKeys: Partial<Record<RenderProviderId, string>>;
 }
 
@@ -16,7 +18,7 @@ export interface ExtensionSettings {
   apiKeys: Partial<Record<LlmProviderId, string>>;
   /** Base URL for an OpenAI-compatible local Vision LLM (e.g. Ollama or LM Studio). */
   localBaseUrl: string;
-  /** Decoupled Photoreal Look Render settings (supports Gemini Image, OpenAI gpt-image-1, or Local image-edit). */
+  /** Decoupled Photoreal Look Render settings (Cloudflare Workers AI FLUX.2, Gemini, OpenAI, or Local GPU). */
   photorealRender: PhotorealRenderSettings;
   activeProfileId: string;
   showFitHeatmap: boolean;
@@ -33,14 +35,16 @@ export const DEFAULT_MODELS: Record<LlmProviderId, string> = {
 };
 
 export const DEFAULT_RENDER_MODELS: Record<RenderProviderId, string> = {
+  cloudflare: '@cf/black-forest-labs/flux-2-klein-9b',
   gemini: 'gemini-2.5-flash-image',
   openai: 'gpt-image-1',
   local: 'flux-kontext',
 };
 
 export const DEFAULT_PHOTOREAL_RENDER_SETTINGS: PhotorealRenderSettings = {
-  provider: 'gemini',
+  provider: 'cloudflare',
   models: { ...DEFAULT_RENDER_MODELS },
+  cloudflareAccountId: '',
   localBaseUrl: DEFAULT_LOCAL_RENDER_BASE_URL,
   apiKeys: {},
 };
@@ -71,6 +75,7 @@ function mergePhotorealSettings(
 ): PhotorealRenderSettings {
   return {
     provider: patch?.provider ?? base.provider ?? DEFAULT_PHOTOREAL_RENDER_SETTINGS.provider,
+    cloudflareAccountId: (patch?.cloudflareAccountId ?? base.cloudflareAccountId ?? '').trim(),
     localBaseUrl:
       (patch?.localBaseUrl ?? base.localBaseUrl ?? DEFAULT_LOCAL_RENDER_BASE_URL).trim() ||
       DEFAULT_LOCAL_RENDER_BASE_URL,

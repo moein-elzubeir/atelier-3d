@@ -171,6 +171,10 @@ describe('Fit-Locked Photoreal Render pipeline', () => {
     const settings: ExtensionSettings = {
       ...DEFAULT_SETTINGS,
       apiKeys: { gemini: 'test-gem-key' },
+      photorealRender: {
+        ...DEFAULT_SETTINGS.photorealRender,
+        provider: 'gemini',
+      },
     };
 
     // Rear angle (>110 deg) should pull backImageBlobKey and mention "(back view)"
@@ -209,6 +213,103 @@ describe('Fit-Locked Photoreal Render pipeline', () => {
     const persisted = await getStudioRender(first.hash);
     expect(persisted).toBeDefined();
     expect(await getBlob(persisted!.blobKey)).toBeDefined();
+  });
+
+  it('calls Cloudflare Workers AI FLUX.2 with multipart input_image_0..3, 0-based prompt, and model-aware steps', async () => {
+    const profile = DEFAULT_BODY_PROFILES[0]!;
+    const tee = {
+      ...STARTER_GARMENTS[0]!,
+      texture: {
+        ...STARTER_GARMENTS[0]!.texture,
+        frontImageBlobKey: 'blob:cf-tee-front',
+      },
+    };
+    await putBlob('blob:cf-tee-front', tinyPngBlob(), 'image/png');
+    await saveGarment(tee);
+
+    const garmentsById = new Map([[tee.id, tee]]);
+    const scene = resolveOutfitLayering(profile, garmentsById, {
+      top: { itemId: tee.id, sizeLabel: 'M', tucked: false },
+    });
+
+    const requests: Array<{ url: string; auth: string | null; form: FormData }> = [];
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      requests.push({
+        url: String(url),
+        auth: headers.get('Authorization'),
+        form: init?.body as FormData,
+      });
+      return new Response(JSON.stringify({ success: true, result: { image: TINY_PNG_B64 } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    // Missing accountId should fail with clear guidance
+    await expect(
+      runPhotorealLookRender({
+        profile,
+        resolvedScene: scene,
+        settings: DEFAULT_SETTINGS,
+        blueprintBlob: tinyPngBlob(),
+        azimuthRad: 0,
+        polarRad: Math.PI / 2,
+      }),
+    ).rejects.toThrow(/Cloudflare Account ID/i);
+
+    // Default flux-2-klein-9b: omits `steps`, sends input_image_0 & input_image_1, 0-based prompt
+    const cfKleinSettings: ExtensionSettings = {
+      ...DEFAULT_SETTINGS,
+      photorealRender: {
+        ...DEFAULT_SETTINGS.photorealRender,
+        provider: 'cloudflare',
+        cloudflareAccountId: 'acct123',
+        apiKeys: { cloudflare: 'cf-tok-123' },
+      },
+    };
+    const kleinRes = await runPhotorealLookRender({
+      profile,
+      resolvedScene: scene,
+      settings: cfKleinSettings,
+      blueprintBlob: tinyPngBlob(),
+      azimuthRad: 0,
+      polarRad: Math.PI / 2,
+    });
+    expect(kleinRes.provider).toBe('cloudflare');
+    expect(requests[0]!.url).toBe(
+      'https://api.cloudflare.com/client/v4/accounts/acct123/ai/run/@cf/black-forest-labs/flux-2-klein-9b',
+    );
+    expect(requests[0]!.auth).toBe('Bearer cf-tok-123');
+    expect(requests[0]!.form.get('input_image_0')).toBeTruthy();
+    expect(requests[0]!.form.get('input_image_1')).toBeTruthy();
+    expect(requests[0]!.form.get('steps')).toBeNull();
+    expect(String(requests[0]!.form.get('prompt'))).toContain('image 0');
+    expect(String(requests[0]!.form.get('prompt'))).toContain('Reference image 1 applies ONLY to [TOP]');
+
+    // flux-2-dev includes `steps: '25'`
+    const cfDevSettings: ExtensionSettings = {
+      ...cfKleinSettings,
+      photorealRender: {
+        ...cfKleinSettings.photorealRender,
+        models: {
+          ...cfKleinSettings.photorealRender.models,
+          cloudflare: '@cf/black-forest-labs/flux-2-dev',
+        },
+      },
+    };
+    await runPhotorealLookRender({
+      profile,
+      resolvedScene: scene,
+      settings: cfDevSettings,
+      blueprintBlob: tinyPngBlob(),
+      azimuthRad: 0,
+      polarRad: Math.PI / 2,
+    });
+    expect(requests[1]!.url).toBe(
+      'https://api.cloudflare.com/client/v4/accounts/acct123/ai/run/@cf/black-forest-labs/flux-2-dev',
+    );
+    expect(requests[1]!.form.get('steps')).toBe('25');
   });
 
   it('supports OpenAI gpt-image-1 and Local /v1/images/edits without API key, plus LRU cache eviction', async () => {

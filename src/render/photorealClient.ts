@@ -63,6 +63,17 @@ function base64ToBlob(b64: string, mimeType = 'image/png'): Blob {
   return new Blob([bytes], { type: mimeType });
 }
 
+async function ensureNativeBlob(blob: Blob): Promise<Blob> {
+  if (typeof Blob !== 'undefined' && blob instanceof Blob) {
+    return blob;
+  }
+  const buf =
+    typeof blob.arrayBuffer === 'function'
+      ? await blob.arrayBuffer()
+      : await new Response(blob).arrayBuffer();
+  return new Blob([buf], { type: blob.type || 'image/png' });
+}
+
 async function blobToBase64(blob: Blob): Promise<{ mimeType: string; data: string }> {
   const buf =
     typeof blob.arrayBuffer === 'function'
@@ -246,11 +257,12 @@ export async function callOpenAiCompatibleImageEdit(params: {
     form.append('input_fidelity', 'high');
   }
 
-  params.images.forEach((blob, idx) => {
-    const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png';
+  for (let idx = 0; idx < params.images.length; idx++) {
+    const safeBlob = await ensureNativeBlob(params.images[idx]!);
+    const ext = safeBlob.type === 'image/jpeg' ? 'jpg' : 'png';
     const fieldName = params.images.length > 1 ? 'image[]' : 'image';
-    form.append(fieldName, blob, `ref_${idx + 1}.${ext}`);
-  });
+    form.append(fieldName, safeBlob, `ref_${idx + 1}.${ext}`);
+  }
 
   const headers: Record<string, string> = {};
   if (params.apiKey?.trim()) {
@@ -295,6 +307,80 @@ export async function callOpenAiCompatibleImageEdit(params: {
     return await imgResp.blob();
   }
   throw new Error('Image edit API returned no image payload (expected b64_json or url).');
+}
+
+export async function callCloudflareFlux2Edit(params: {
+  accountId: string;
+  apiToken: string;
+  model: string;
+  prompt: string;
+  images: Blob[];
+  signal: AbortSignal;
+}): Promise<Blob> {
+  const cleanAccountId = params.accountId.trim();
+  const cleanModel = params.model.trim().replace(/^\/+/, '');
+  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cleanAccountId)}/ai/run/${cleanModel}`;
+
+  const form = new FormData();
+  form.append('prompt', params.prompt);
+  form.append('width', '768');
+  form.append('height', '1024');
+  // Distilled flux-2-klein models run fixed 4 steps and reject a custom steps field; only flux-2-dev accepts steps
+  if (!/klein/i.test(cleanModel)) {
+    form.append('steps', '25');
+  }
+
+  // Cloudflare FLUX.2 supports up to 4 binary reference inputs named input_image_0..3, each <= 512x512
+  const cappedImages = params.images.slice(0, 4);
+  for (let i = 0; i < cappedImages.length; i++) {
+    const resized = await ensureNativeBlob(await resizeImageBlobForRender(cappedImages[i]!, 512));
+    const ext = resized.type === 'image/jpeg' ? 'jpg' : 'png';
+    form.append(`input_image_${i}`, resized, `input_${i}.${ext}`);
+  }
+
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    signal: params.signal,
+    headers: {
+      Authorization: `Bearer ${params.apiToken.trim()}`,
+    },
+    body: form,
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    let detail = errText.slice(0, 260);
+    try {
+      const parsed = JSON.parse(errText) as { errors?: Array<{ message?: string }> };
+      if (parsed.errors?.[0]?.message) detail = parsed.errors[0].message;
+    } catch {
+      // Keep raw snippet
+    }
+    throw new Error(`Cloudflare Workers AI ${resp.status}: ${detail}`);
+  }
+
+  const contentType = resp.headers.get('content-type') ?? '';
+  if (contentType.startsWith('image/')) {
+    return await resp.blob();
+  }
+
+  const json = (await resp.json()) as {
+    success?: boolean;
+    result?: { image?: string };
+    image?: string;
+    errors?: Array<{ message?: string }>;
+  };
+
+  const b64 = json.result?.image ?? json.image;
+  if (b64) {
+    const mime = b64.startsWith('/9j/') ? 'image/jpeg' : 'image/png';
+    return base64ToBlob(b64, mime);
+  }
+
+  const errMsg = json.errors?.[0]?.message;
+  throw new Error(
+    `Cloudflare Workers AI returned no image payload${errMsg ? `: ${errMsg}` : ''}.`,
+  );
 }
 
 function normalizeLocalImagesEditUrl(baseUrl: string): string {
@@ -355,10 +441,16 @@ export async function runPhotorealLookRender(
   const provider = getActiveRenderProvider(req.settings);
   const model = getActiveRenderModel(req.settings);
   const apiKey = getActiveRenderApiKey(req.settings);
+  const cfAccountId = (req.settings.photorealRender?.cloudflareAccountId ?? '').trim();
 
+  if (provider === 'cloudflare' && (!cfAccountId || !apiKey)) {
+    throw new Error(
+      'Missing Cloudflare Account ID or Workers AI API Token. Open Settings to paste your free Cloudflare credentials (10,000 Neurons/day, no card required).',
+    );
+  }
   if (requiresRenderApiKey(provider) && !apiKey) {
     throw new Error(
-      `Missing ${provider === 'gemini' ? 'Gemini' : 'OpenAI'} API key for Photoreal Render. Open Settings to add a key or switch Render Provider to Local.`,
+      `Missing ${provider === 'gemini' ? 'Gemini' : 'OpenAI'} API key for Photoreal Render. Open Settings to add a key or switch Render Provider to Cloudflare (free) or Local.`,
     );
   }
 
@@ -395,7 +487,10 @@ export async function runPhotorealLookRender(
     }
   }
 
-  // Collect real garment reference photos in deterministic slot order (max 5 total images)
+  // Collect real garment reference photos in deterministic slot order
+  // (Cloudflare FLUX.2 supports max 4 total images: input_image_0..3; others support 5)
+  const maxImages = provider === 'cloudflare' ? 4 : 5;
+  const maxRefEdge = provider === 'cloudflare' ? 512 : 768;
   const orderedItems = SLOT_ORDER.map((slot) =>
     req.resolvedScene.items.find((entry) => entry.slot === slot),
   ).filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
@@ -413,12 +508,12 @@ export async function runPhotorealLookRender(
 
     let imageIndex: number | undefined;
     let usedBackPhoto = false;
-    if (preferredKey && images.length < 5) {
+    if (preferredKey && images.length < maxImages) {
       const rec = await getBlob(preferredKey);
       if (rec) {
-        const resized = await resizeImageBlobForRender(rec.blob, 768);
+        const resized = await resizeImageBlobForRender(rec.blob, maxRefEdge);
         images.push(resized);
-        imageIndex = images.length; // 1-based (Image 1 = blueprint)
+        imageIndex = images.length; // 1-based internally; prompt maps to 0-based for Cloudflare FLUX.2
         usedBackPhoto = Boolean(rearView && preferredKey === tex.backImageBlobKey);
       }
     }
@@ -441,12 +536,22 @@ export async function runPhotorealLookRender(
     viewAngle,
     garmentRefs,
     hasUpperBodyGarment,
+    imageIndexBase: provider === 'cloudflare' ? 0 : 1,
   });
 
   const { signal, cleanup } = createCombinedSignal(RENDER_TIMEOUT_MS, req.signal);
   let renderBlob: Blob;
   try {
-    if (provider === 'gemini') {
+    if (provider === 'cloudflare') {
+      renderBlob = await callCloudflareFlux2Edit({
+        accountId: cfAccountId,
+        apiToken: apiKey,
+        model,
+        prompt,
+        images,
+        signal,
+      });
+    } else if (provider === 'gemini') {
       renderBlob = await callGeminiImageEdit({
         apiKey,
         model,

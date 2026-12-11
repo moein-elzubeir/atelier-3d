@@ -148,7 +148,7 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
     let captureImagePartCount = 0;
     let sizeGuideRequestSawModalText = false;
     let photorealRequestCount = 0;
-    let photorealImagePartCount = 0;
+    let photorealSawInputImages = false;
 
     const emptyRow = (sizeLabel: string, overrides: Record<string, number | null>) => ({
       sizeLabel,
@@ -174,40 +174,35 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
       ...overrides,
     });
 
-    // 2. Intercept Gemini API calls at BrowserContext level (Capture, Size Guide Snap, and Photoreal Render Look)
+    // 2a. Intercept Cloudflare Workers AI FLUX.2 Render Look requests
+    await context.route('https://api.cloudflare.com/client/v4/accounts/**/ai/run/**', async (route) => {
+      photorealRequestCount += 1;
+      const bodyStr = route.request().postDataBuffer()?.toString('latin1') ?? '';
+      photorealSawInputImages =
+        bodyStr.includes('name="input_image_0"') && bodyStr.includes('name="input_image_1"');
+      const mockPng = createSyntheticProductPng(96, 128).toString('base64');
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          result: { image: mockPng },
+        }),
+      });
+    });
+
+    // 2b. Intercept Gemini API calls at BrowserContext level (Capture & Size Guide Snap)
     await context.route('https://generativelanguage.googleapis.com/**', async (route) => {
       const reqBody = JSON.parse(route.request().postData() ?? '{}') as {
         contents?: Array<{ parts?: Array<{ text?: string; inlineData?: { mimeType?: string; data?: string } }> }>;
         generationConfig?: {
           responseSchema?: { properties?: Record<string, unknown> };
-          responseModalities?: string[];
         };
       };
       const parts = reqBody.contents?.[0]?.parts ?? [];
       const promptText = parts.find((p) => typeof p.text === 'string')?.text ?? '';
       const imageParts = parts.filter((p) => Boolean(p.inlineData?.data));
-      const isPhotorealRender = Boolean(reqBody.generationConfig?.responseModalities?.includes('IMAGE'));
       const isGarmentCapture = Boolean(reqBody.generationConfig?.responseSchema?.properties?.['brand']);
-
-      if (isPhotorealRender) {
-        photorealRequestCount += 1;
-        photorealImagePartCount = imageParts.length;
-        const mockPng = createSyntheticProductPng(96, 128).toString('base64');
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            candidates: [
-              {
-                content: {
-                  parts: [{ inlineData: { mimeType: 'image/png', data: mockPng } }],
-                },
-              },
-            ],
-          }),
-        });
-        return;
-      }
 
       if (isGarmentCapture) {
         captureImagePartCount = imageParts.length;
@@ -298,9 +293,11 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
     await expect(panel.getByTestId('viewport-3d')).toBeVisible();
     await expect(panel.locator('canvas')).toBeVisible({ timeout: 10_000 });
 
-    // Configure BYOK key in Settings
+    // Configure BYOK Capture key + Free Cloudflare Workers AI Render credentials in Settings
     await panel.getByTestId('open-settings-btn').click();
     await panel.getByTestId('settings-api-key-input').fill('test-gemini-key');
+    await panel.getByTestId('settings-render-cf-account-input').fill('cf-test-account-id');
+    await panel.getByTestId('settings-render-api-key-input').fill('cf-test-token');
     await panel.getByTestId('settings-save-btn').click();
 
     // 5. Run full Capture Item flow with real fetched PNG product image
@@ -366,13 +363,12 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
     await chestSlider.fill('102');
     await expect(panel.getByText('102.0 cm')).toBeVisible();
 
-    // 9.5. Trigger Fit-Locked Photoreal "Render Look", verify split-wipe + Fit Contour + cache hit
+    // 9.5. Trigger Fit-Locked Photoreal "Render Look" via Cloudflare Workers AI FLUX.2, verify overlay + cache hit
     await panel.getByTestId('render-look-btn').click();
     await expect(panel.getByTestId('photoreal-overlay')).toBeVisible({ timeout: 15_000 });
     await expect(panel.getByTestId('photoreal-render-image')).toBeVisible();
     expect(photorealRequestCount).toBe(1);
-    // Image 1 = 3D blueprint + Image 2 = captured Oversized Poplin Shirt photo
-    expect(photorealImagePartCount).toBeGreaterThanOrEqual(2);
+    expect(photorealSawInputImages).toBe(true);
     await panel.getByTestId('photoreal-wipe-slider').fill('50');
     await panel.getByTestId('photoreal-contour-btn').click();
     await expect(panel.getByTestId('fit-contour-ghost')).toBeVisible();

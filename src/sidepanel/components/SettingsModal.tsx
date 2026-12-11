@@ -26,6 +26,11 @@ const LOCAL_VISION_MODELS = [
 ] as const;
 
 const RENDER_MODEL_PRESETS: Record<RenderProviderId, readonly string[]> = {
+  cloudflare: [
+    '@cf/black-forest-labs/flux-2-klein-9b',
+    '@cf/black-forest-labs/flux-2-dev',
+    '@cf/black-forest-labs/flux-2-klein-4b',
+  ],
   gemini: ['gemini-2.5-flash-image', 'gemini-3-pro-image-preview'],
   openai: ['gpt-image-1'],
   local: ['flux-kontext', 'qwen-image-edit'],
@@ -53,6 +58,9 @@ export function SettingsModal() {
     settings.photorealRender.models[settings.photorealRender.provider] ??
       DEFAULT_RENDER_MODELS[settings.photorealRender.provider],
   );
+  const [cfAccountId, setCfAccountId] = useState(
+    settings.photorealRender.cloudflareAccountId ?? '',
+  );
   const [renderLocalUrl, setRenderLocalUrl] = useState(
     settings.photorealRender.localBaseUrl || DEFAULT_LOCAL_RENDER_BASE_URL,
   );
@@ -74,6 +82,7 @@ export function SettingsModal() {
     const rp = settings.photorealRender.provider;
     setRenderProvider(rp);
     setRenderModel(settings.photorealRender.models[rp] ?? DEFAULT_RENDER_MODELS[rp]);
+    setCfAccountId(settings.photorealRender.cloudflareAccountId ?? '');
     setRenderLocalUrl(settings.photorealRender.localBaseUrl || DEFAULT_LOCAL_RENDER_BASE_URL);
     setRenderApiKey(settings.photorealRender.apiKeys[rp] ?? '');
 
@@ -112,6 +121,7 @@ export function SettingsModal() {
       apiKeys: { ...settings.apiKeys, [provider]: apiKey.trim() },
       photorealRender: {
         provider: renderProvider,
+        cloudflareAccountId: cfAccountId.trim(),
         localBaseUrl: renderLocalUrl.trim() || DEFAULT_LOCAL_RENDER_BASE_URL,
         models: {
           ...settings.photorealRender.models,
@@ -311,23 +321,39 @@ export function SettingsModal() {
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5">
-              {(['gemini', 'openai', 'local'] as const).map((rp) => (
+            <div className="grid grid-cols-4 gap-1">
+              {(['cloudflare', 'gemini', 'openai', 'local'] as const).map((rp) => (
                 <button
                   key={rp}
                   type="button"
                   data-testid={`settings-render-provider-${rp}`}
                   onClick={() => switchRenderProvider(rp)}
-                  className={`rounded-md border py-1.5 text-[11px] font-medium capitalize ${
+                  className={`rounded-md border py-1.5 text-[10px] font-medium capitalize ${
                     renderProvider === rp
                       ? 'border-sky-400 bg-sky-500/20 text-sky-200'
                       : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
                   }`}
                 >
-                  {rp === 'local' ? 'Local GPU' : rp}
+                  {rp === 'local' ? 'Local' : rp === 'cloudflare' ? 'Cloudflare' : rp}
                 </button>
               ))}
             </div>
+
+            {renderProvider === 'cloudflare' && (
+              <div>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  Cloudflare Account ID
+                </label>
+                <input
+                  type="text"
+                  data-testid="settings-render-cf-account-input"
+                  value={cfAccountId}
+                  onChange={(e) => setCfAccountId(e.target.value)}
+                  placeholder="32-char Account ID from dash.cloudflare.com"
+                  className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                />
+              </div>
+            )}
 
             {renderProvider === 'local' && (
               <div>
@@ -366,7 +392,7 @@ export function SettingsModal() {
                         : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
                     }`}
                   >
-                    {m}
+                    {m.replace('@cf/black-forest-labs/', '')}
                   </button>
                 ))}
               </div>
@@ -374,7 +400,9 @@ export function SettingsModal() {
 
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">
-                Render API Key (Optional)
+                {renderProvider === 'cloudflare'
+                  ? 'Workers AI API Token'
+                  : 'Render API Key (Optional)'}
               </label>
               <input
                 type="password"
@@ -382,12 +410,19 @@ export function SettingsModal() {
                 value={renderApiKey}
                 onChange={(e) => setRenderApiKey(e.target.value)}
                 placeholder={
-                  renderProvider === 'local'
-                    ? 'Not required for local GPU server'
-                    : `Leave blank to reuse your ${renderProvider} key above`
+                  renderProvider === 'cloudflare'
+                    ? 'Create Workers AI token in Cloudflare Dashboard'
+                    : renderProvider === 'local'
+                      ? 'Not required for local GPU server'
+                      : `Leave blank to reuse your ${renderProvider} key above`
                 }
                 className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
               />
+              {renderProvider === 'cloudflare' && (
+                <p className="mt-1 text-[10px] text-zinc-500">
+                  Free tier: 10,000 Neurons/day (no credit card). In dash.cloudflare.com → Profile → API Tokens → Create Token → Workers AI Read.
+                </p>
+              )}
             </div>
           </div>
 
