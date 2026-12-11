@@ -384,10 +384,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       ...item,
       texture: { ...item.texture, ...patch },
     };
-    await saveGarment(updated);
     set({
       garments: get().garments.map((g) => (g.id === garmentId ? updated : g)),
     });
+    await saveGarment(updated);
   },
 
   removeGarment: async (garmentId) => {
