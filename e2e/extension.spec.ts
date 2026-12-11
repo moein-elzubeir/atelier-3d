@@ -149,6 +149,12 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
     let sizeGuideRequestSawModalText = false;
     let photorealRequestCount = 0;
     let photorealSawInputImages = false;
+    let tripoUploadCount = 0;
+    let tripoCreateCount = 0;
+    let tripoPollCount = 0;
+    const realGlbFixture = fs.readFileSync(
+      path.resolve(process.cwd(), 'public/models/mannequin-neutral.glb'),
+    );
 
     const emptyRow = (sizeLabel: string, overrides: Record<string, number | null>) => ({
       sizeLabel,
@@ -188,6 +194,53 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
           success: true,
           result: { image: mockPng },
         }),
+      });
+    });
+
+    // 2a-ii. Intercept Tripo3D v3 Image-to-3D GLB endpoints + mock GLB CDN
+    await context.route('https://openapi.tripo3d.ai/v3/**', async (route) => {
+      const url = route.request().url();
+      if (url.endsWith('/v3/files')) {
+        tripoUploadCount += 1;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ data: { file_token: 'e2e_file_tok' } }),
+        });
+        return;
+      }
+      if (url.endsWith('/v3/generation/image-to-model')) {
+        tripoCreateCount += 1;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ data: { task_id: 'e2e_task_1' } }),
+        });
+        return;
+      }
+      if (url.includes('/v3/tasks/e2e_task_1')) {
+        tripoPollCount += 1;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            data: {
+              status: 'success',
+              progress: 100,
+              output: { pbr_model: 'https://mock-tripo-cdn.example/look.glb' },
+            },
+          }),
+        });
+        return;
+      }
+      await route.abort();
+    });
+
+    await context.route('https://mock-tripo-cdn.example/look.glb', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'model/gltf-binary',
+        body: realGlbFixture,
       });
     });
 
@@ -293,11 +346,12 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
     await expect(panel.getByTestId('viewport-3d')).toBeVisible();
     await expect(panel.locator('canvas')).toBeVisible({ timeout: 10_000 });
 
-    // Configure BYOK Capture key + Free Cloudflare Workers AI Render credentials in Settings
+    // Configure BYOK Capture key + Free Cloudflare Workers AI Render + Tripo3D v3 Mesh credentials in Settings
     await panel.getByTestId('open-settings-btn').click();
     await panel.getByTestId('settings-api-key-input').fill('test-gemini-key');
     await panel.getByTestId('settings-render-cf-account-input').fill('cf-test-account-id');
     await panel.getByTestId('settings-render-api-key-input').fill('cf-test-token');
+    await panel.getByTestId('settings-mesh3d-api-key-input').fill('tsk_e2e_tripo');
     await panel.getByTestId('settings-save-btn').click();
 
     // 5. Run full Capture Item flow with real fetched PNG product image
@@ -320,10 +374,19 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
     const thumbNaturalWidth = await capturedThumb.evaluate((el: HTMLImageElement) => el.naturalWidth);
     expect(thumbNaturalWidth).toBeGreaterThan(0);
 
-    // 6. Toggle Tuck ON on the captured top, then open Size Guide modal on store tab & click Snap Guide
+    // 6. Toggle Tuck ON & 1-click Solid PBR / Photo Swatch toggle, then open Size Guide modal & click Snap Guide
     await panel.getByTestId('tab-fit').click();
     await panel.getByTestId('toggle-tuck-btn').click();
     await expect(panel.getByTestId('toggle-tuck-btn')).toHaveText('Tucked In');
+    const texBtn = panel.getByTestId('toggle-solid-texture-btn');
+    await expect(texBtn).toBeVisible();
+    const initialTexLabel = (await texBtn.textContent())?.trim();
+    const flippedTexLabel =
+      initialTexLabel === 'Texture: Solid PBR' ? 'Texture: Photo Swatch' : 'Texture: Solid PBR';
+    await texBtn.click();
+    await expect(texBtn).toHaveText(flippedTexLabel);
+    await texBtn.click();
+    await expect(texBtn).toHaveText(initialTexLabel ?? 'Texture: Photo Swatch');
     await expect(panel.getByTestId('size-pill-XL')).toHaveCount(0);
 
     await storePage.locator('#open-size-guide-btn').click();
@@ -378,7 +441,19 @@ test('Atelier 3D MV3 extension captures real image, snaps size guide modal, togg
     await panel.getByTestId('render-look-btn').click();
     await expect(panel.getByTestId('photoreal-cache-badge')).toBeVisible({ timeout: 5_000 });
     expect(photorealRequestCount).toBe(1);
-    await panel.getByTestId('photoreal-close-btn').click();
+
+    // 9.6. Convert Photoreal Render -> Interactive 360° AI 3D Mesh (.glb) via Tripo3D v3
+    await panel.getByTestId('convert-to-3d-btn').click();
+    await expect(panel.getByTestId('ai-mesh-badge')).toBeVisible({ timeout: 15_000 });
+    await expect(panel.getByTestId('ai-mesh-badge')).toContainText('tripo');
+    await expect(panel.getByTestId('download-ai-glb-btn')).toBeVisible();
+    expect(tripoUploadCount).toBe(1);
+    expect(tripoCreateCount).toBe(1);
+    expect(tripoPollCount).toBe(1);
+    // Return to live parametric 3D mannequin
+    await panel.getByTestId('exit-ai-mesh-btn').click();
+    await expect(panel.getByTestId('ai-mesh-badge')).toHaveCount(0);
+    await expect(panel.getByTestId('render-look-btn')).toBeVisible();
 
     // 10. Save Lookbook, reload, and verify persistence
     await panel.getByTestId('tab-lookbook').click();
